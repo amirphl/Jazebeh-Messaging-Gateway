@@ -20,6 +20,11 @@ std::string environment_or(const char* const name, const char* const fallback) {
     return value == nullptr ? fallback : value;
 }
 
+std::int64_t environment_or(const char* const name, const std::int64_t fallback) {
+    const auto* const value = std::getenv(name);
+    return value == nullptr ? fallback : std::stoll(value);
+}
+
 std::int64_t require_provider_message_id(const ProviderSubmission& submission) {
     if (!submission.provider_message_id) {
         throw std::runtime_error{"accepted submission lacks a provider message ID"};
@@ -49,15 +54,10 @@ class CandooContract : public testing::Test {
         redis = std::make_unique<config::Redis>();
         auto& settings = *config;
         settings.base_url = url;
-        settings.api_key = config::Secret{std::getenv("JAZEBEH_TEST_CANDOO_API_KEY") == nullptr
-                                              ? "contract-test-key"
-                                              : std::getenv("JAZEBEH_TEST_CANDOO_API_KEY")};
-        settings.max_messages_per_second = std::getenv("JAZEBEH_TEST_CANDOO_MPS") == nullptr
-                                               ? 10000
-                                               : std::stoll(std::getenv("JAZEBEH_TEST_CANDOO_MPS"));
-        settings.max_requests_per_second = std::getenv("JAZEBEH_TEST_CANDOO_RPS") == nullptr
-                                               ? 10000
-                                               : std::stoll(std::getenv("JAZEBEH_TEST_CANDOO_RPS"));
+        settings.api_key =
+            config::Secret{environment_or("JAZEBEH_TEST_CANDOO_API_KEY", "contract-test-key")};
+        settings.max_messages_per_second = environment_or("JAZEBEH_TEST_CANDOO_MPS", 10000);
+        settings.max_requests_per_second = environment_or("JAZEBEH_TEST_CANDOO_RPS", 10000);
         settings.max_in_flight_requests = 4;
         settings.request_timeout_ms = 200;
         settings.connect_timeout_ms = 500;
