@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import base64
 import json
 import os
 from pathlib import Path
@@ -194,6 +195,10 @@ def main():
         accepted_batch = request(port, "POST", "/v1/messages/batch", batch, api_key,
                                  "api-batch-idem-001", 202)[1]
         assert accepted_batch["accepted_count"] == 2
+        request(port, "POST", "/v1/messages/batch", {"messages": [message] * 1001}, api_key,
+                "oversized-batch-idem", expected=422)
+        assert sql(f"SELECT count(*) FROM messaging.idempotency_requests WHERE tenant_id = '{tenant}' "
+                   "AND key = 'oversized-batch-idem'") == "0"
         underfunded = {"messages": [dict(message, client_message_id="underfunded-1"),
                                      dict(message, client_message_id="underfunded-2")]}
         request(port, "POST", "/v1/messages/batch", underfunded, api_key,
@@ -211,8 +216,21 @@ def main():
         assert len(ledger["items"]) == 2 and ledger["next_cursor"]
         if ledger["next_cursor"]:
             request(port, "GET", "/v1/account/ledger?limit=2&cursor=" + ledger["next_cursor"], key=api_key)
-        request(port, "GET", "/openapi-v1.yaml")
-        request(port, "GET", "/docs")
+        malformed_cursor = base64.urlsafe_b64encode(json.dumps({
+            "created_at": "2026-01-01T00:00:00Z", "entry_id": "not-a-uuid",
+        }).encode()).decode().rstrip("=")
+        request(port, "GET", "/v1/account/ledger?cursor=" + malformed_cursor,
+                key=api_key, expected=400)
+        malformed_cursor = base64.urlsafe_b64encode(json.dumps({
+            "created_at": "not-a-timestamp", "entry_id": str(uuid.uuid4()),
+        }).encode()).decode().rstrip("=")
+        request(port, "GET", "/v1/account/ledger?cursor=" + malformed_cursor,
+                key=api_key, expected=400)
+        served_openapi = request(port, "GET", "/openapi-v1.yaml")[1]
+        canonical_openapi = Path(config).parents[1] / "openapi/openapi-v1.yaml"
+        assert served_openapi == canonical_openapi.read_text()
+        swagger = request(port, "GET", "/docs")[1]
+        assert "url:'/openapi-v1.yaml'" in swagger
 
         snapshot_before = sql(f"SELECT pricing_rule_version || '/' || reserved_toman || '/' || pricing_breakdown::text FROM messaging.messages WHERE id = '{message_id}'")
         mutation = subprocess.run(["psql", "-q", "-h", "127.0.0.1", "-p", "15432", "-U", "jazebeh_app", "-d", database,
@@ -367,7 +385,10 @@ def main():
         down_env = api_env.copy()
         down_env["JAZEBEH__REDIS__PORT"] = "1"
         down = start_api(down_env)
-        request(port, "GET", "/v1/account/balance", key=api_key, expected=503)
+        unavailable = request(port, "GET", "/v1/account/balance", key=api_key, expected=503)
+        assert unavailable[1]["code"] == "rate_limiter_unavailable"
+        assert unavailable[2]["Retry-After"] == "1"
+        assert unavailable[2]["Content-Type"].startswith("application/problem+json")
         down.send_signal(signal.SIGTERM)
         down.communicate(timeout=10)
         processes.remove(down)
