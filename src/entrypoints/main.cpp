@@ -127,9 +127,9 @@ Arguments parse_arguments(int argc, char* argv[], const config::EnvironmentOverr
 int run(const Arguments& arguments, const config::EnvironmentOverrides& environment) {
     trantor::Logger::setOutputFunction(
         [](const char* message, const std::uint64_t length) {
-            std::fwrite(message, 1, static_cast<std::size_t>(length), stderr);
+            static_cast<void>(std::fwrite(message, 1, static_cast<std::size_t>(length), stderr));
         },
-        [] { std::fflush(stderr); });
+        [] { static_cast<void>(std::fflush(stderr)); });
     drogon::app().setLogLevel(trantor::Logger::kNumberOfLogLevels);
     // Driver diagnostics may contain SQL or connection details. Health transitions
     // are emitted separately by HealthService through the structured logger.
@@ -261,10 +261,11 @@ int run(const Arguments& arguments, const config::EnvironmentOverrides& environm
     logger.info("process started");
     server.run();
     runtime.request_stop();
+    auto close_context = OperationContext::create(std::chrono::seconds{5});
     worker.close();
     if (worker_service) {
         try {
-            auto close_context = OperationContext::create(std::chrono::seconds{5});
+            database.set_operation_timeout(close_context.remaining());
             worker_service->close(close_context);
         } catch (const std::exception&) {
             logger.info("worker lease release encountered an unavailable dependency");
