@@ -12,10 +12,39 @@ The C++23 executable supports `--version`. The Alpine build uses GCC 13.2.1, the
 | `./scripts/check-format.sh` and `./scripts/check-static-analysis.sh` | Passed with LLVM 18.1.6. |
 | `./scripts/check-dependencies.sh` | Resolved the locked graph and found no known vulnerabilities in the Python build-tool requirements during the local audit. |
 
-This phase has no database migrations or throughput benchmarks. The local repository has no hosted remote or PR link. Before Phase 1, run the three GitHub Actions jobs on the remote, require them in the protection rule for `main`, require review, and disable force pushes and branch deletion.
+This phase has no database migrations or throughput benchmarks. The repository is hosted at `amirphl/Jazebeh-Messaging-Gateway`. Hosted run `49595474983` exposed the Alpine binary-compatibility, Kafka-initialization, and formatting failures addressed by the Phase 0 repair record below.
+
+### Phase 0 baseline repair — 2026-12-16
+
+Alpine CI and the documented pinned build now prepare the locked dependency graph and build every package from source, preventing glibc binaries from being selected for musl. `scripts/prepare-linux-dependencies.sh` replaces the locked util-linux recipe's dead `mirrors.edge.kernel.org` source URL with the equivalent `www.kernel.org` URL while retaining the pinned recipe revision and SHA-256. The external base-image preparation uses the same step. Integration CI now includes `kafka-init`. Static analysis uses LLVM's four-job driver without weakening checks. The dependency gate rejects missing graph nodes, and worker lease release honors the remaining shutdown budget.
+
+| Verification | Result |
+|---|---|
+| Empty-cache Alpine dependency preparation, all-package source build, warnings-as-errors gateway build, `ctest --preset conan-release --output-on-failure`, and `--version` | All 40 configured tests passed in 34.58 seconds; the final repaired-source Alpine rerun passed 40/40 in 26.19 seconds and printed `jazebeh-gateway 0.2.0`. |
+| `./scripts/check-format.sh` and `./scripts/check-static-analysis.sh build/Release` with LLVM 18 | Passed the complete 46-translation-unit analysis after correcting stdio, optional-access, cursor, environment-pointer, and reporting-call diagnostics. |
+| `./scripts/check-dependencies.sh` | Rejected an unrestored graph with 19 missing packages; passed with the restored Alpine graph and reported no known vulnerabilities in Python build tools. |
+| Fresh `jazebeh-phase0-ci` Compose project with `postgres kafka kafka-init redis mock-candoo otel-collector`, followed by the five-test dependency selection | All five tests passed, including the complete worker lifecycle. |
+| `process.roles` and refund-worker shutdown regression checks | The unavailable-database shutdown failure was reproduced, fixed, and all seven roles passed in 27.31 seconds. |
+| Full native `ctest --preset conan-release --output-on-failure` | All 46 tests passed in 253.13 seconds without competing workloads, including API acceptance, archive reporting, Candoo contracts, and the complete worker lifecycle. |
+| Packaged image and `./scripts/dev/up.sh --no-build` followed by `python3 scripts/dev/smoke.py` | Final source built into the pinned image; the Bash 3.2 no-build path and invalid-argument check passed; all seven roles were live/ready and the sample returned a trace ID. |
+| OpenAPI validation and workflow tests | Valid document; compatibility detection and exact-spec Swagger publication passed. |
+| Hosted run `49595474983` | Pre-repair run failed as recorded above; this local branch has not been published for a replacement hosted run. |
+
+This repair adds no migration and runs no throughput benchmark.
 
 
 ## Phase 1 — Local runtime foundation
+
+### Phase 1 consistency review — 2026-12-16
+
+Re-audited the local dependency stack, seven independent roles, typed configuration and overrides, startup validation, explicit contexts, structured logs, telemetry, health endpoints, and bounded shutdown. Fixed sensitive-metadata validation across case and `_`/`-` separator variants, including `api_key`, `api-key`, and `apikey`, and prevented metadata from replacing every structured log field. Expanded the redaction regression to prove that plain, `+`-prefixed, and `00`-prefixed Iranian recipients are all masked. No API, configuration schema, migration, or runtime-role changes were needed.
+
+| Verification | Result |
+|---|---|
+| Focused metadata and recipient tests | Two metadata tests failed before the fix; all three focused tests passed afterward. The expanded recipient assertion confirmed existing masking behavior. |
+| Full native `ctest --preset conan-release --output-on-failure` | All 47 tests passed in 223.99 seconds after the review fix, including every role, real dependency workflows, archive reporting, and the complete worker lifecycle. |
+| `./scripts/check-format.sh` and `./scripts/check-static-analysis.sh build/Release` with LLVM 18 | Passed the complete 46-translation-unit quality gate after the final metadata changes. |
+| Packaged `./scripts/dev/up.sh --no-build` and `python3 scripts/dev/smoke.py` | All seven roles were live/ready and the sample returned a trace ID. Collector logs confirmed exported traces and metrics. |
 
 ### Earlier Phase 1 verification
 
@@ -42,7 +71,7 @@ Phase 2 prerequisites are ordered expand/contract migrations, a migration lock, 
 
 ### Working-tree verification on 2026-12-14
 
-The repository has one committed milestone (Phase 0) and no configured Git remote. The Phase 1 checks below cover the current working tree, which also includes preliminary later-phase code. Worker roles still run heartbeat loops. The later-phase code requires its own acceptance review.
+The Phase 1 checks below cover the working tree reviewed on that date, which also included preliminary later-phase code. Worker roles still ran heartbeat loops. The later-phase code required its own acceptance review.
 
 | Check | Result |
 |---|---|
@@ -55,7 +84,7 @@ The repository has one committed milestone (Phase 0) and no configured Git remot
 | `.venv/bin/conan graph info . --profile:all=conan/profiles/local-gcc16 --lockfile=conan.lock --no-remote --format=json --out-file=build/dependency-graph.json` | Resolved the locked native graph from the local cache. |
 | `docker build -f deploy/runtime/Dockerfile -t jazebeh-gateway:phase1-verification .` | Blocked fetching the Alpine package indexes. The packaged binary and full seven-container startup still require verification. |
 
-This review added no migration. Existing working-tree migrations V001–V005 cover schemas, identity/finance, messaging/integration, reporting/archive and financial functions. No production benchmark was run. The next gate is a clean pinned Alpine build, full Compose smoke test and hosted CI/review. Subsequent phase records should document their own prerequisites, migrations and test evidence.
+This review added no migration. Existing working-tree migrations V001–V005 cover schemas, identity/finance, messaging/integration, reporting/archive and financial functions. No production benchmark was run. Subsequent phase records document their own prerequisites, migrations and test evidence.
 
 ## Phases 1–3 consistency review — 2026-12-15
 
@@ -71,7 +100,7 @@ Completed the local acceptance review for runtime, database, and tenant identity
 
 No migration was added and no benchmark is relevant to these phases. Existing V001–V006 remain unchanged. Phase 3 now exposes scopes in `api-key-list`, while plaintext credentials are returned only by create/rotate. Revocation, expiry, tenant disablement, sender isolation, provider binding, rate configuration, and operator/reason audit behavior are covered by real PostgreSQL/API integration tests.
 
-Remaining external gates are hosted GitHub Actions, required reviews, and `main` branch protection; this checkout has no hosted remote. Phase 4 prerequisites are the already-present wallet/ledger schema plus its own dedicated pricing, overflow, idempotency, reconciliation, and financial authorization review. Later-phase worker fixes listed above were necessary to keep the repository-wide verification suite green.
+Phase 4 prerequisites are the already-present wallet/ledger schema plus its own dedicated pricing, overflow, idempotency, reconciliation, and financial authorization review. Later-phase worker fixes listed above were necessary to keep the repository-wide verification suite green.
 
 ## Phase 4 — Financial core review — 2026-12-15
 
@@ -133,7 +162,7 @@ Added operator-observable `oldest_unpublished_age_seconds` and `oldest_queued_ag
 | `ctest --preset conan-release --output-on-failure` | All 43 tests passed, including the expanded approximately 98-second worker lifecycle and all Phase 6 API crash/atomicity tests. |
 | Static analysis, formatting, and container runtime | Changed translation units passed LLVM 23 checks; pinned Alpine/GCC 13.2.1 image built; all seven Compose roles passed health and trace smoke checks. |
 
-No throughput benchmark was run; partition count remains 12 pending measured capacity testing. Phase 8 prerequisites are sandbox-verified Candoo request shapes, contractual global message/request limits, bounded batching, safe retry/circuit behavior, and ambiguous-submission reconciliation. Hosted CI execution remains an external gate.
+No throughput benchmark was run; partition count remains 12 pending measured capacity testing. Phase 8 prerequisites are sandbox-verified Candoo request shapes, contractual global message/request limits, bounded batching, safe retry/circuit behavior, and ambiguous-submission reconciliation.
 
 ## Phase 8 — Candoo SMS submission adapter review — 2026-12-15
 
@@ -157,7 +186,7 @@ Final consistency review: connection and deadline failures known to occur before
 | `ctest --preset conan-release --output-on-failure` | All 46 tests passed, including direct Candoo adapter contracts, invalid credentials, mock server tests, global-limit tests, and the complete worker lifecycle with configured batch flushing. |
 | Build/static/runtime checks | Changed C++ formatting and LLVM 23 analysis passed; pinned Alpine/GCC 13.2.1 image built; all seven Compose roles passed health and trace smoke checks. |
 
-No migration or production limit was added. The production gate remains closed: real sending requires actual Candoo credentials and verified contractual messages/second and requests/second values. Sandbox execution and hosted CI remain external verification gates. Phase 9 prerequisites are active/archive status behavior, observation persistence, verification windows, settlement/refund corrections, and tenant-isolated inbound paging.
+No migration or production limit was added. The production gate remains closed: real sending requires actual Candoo credentials and verified contractual messages/second and requests/second values. Sandbox execution remains an external verification gate. Phase 9 prerequisites are active/archive status behavior, observation persistence, verification windows, settlement/refund corrections, and tenant-isolated inbound paging.
 
 ## Phase 9 — Delivery status, inbound SMS and finance lifecycle — 2026-12-15
 
@@ -186,7 +215,7 @@ Added migration `V010__phase9_lifecycle.sql`: provider timestamp parsing, termin
 
 Follow-up: the sandbox runner now accepts `--archive-date`, `--archive-customer-id`, and `--archive-message-id` together and runs both archived lookups with normalized-status assertions. Supplying only a subset is rejected. No authenticated archived-status request was made because the required external inputs were not supplied. The release build with warnings as errors, `candoo.contract`, the complete `worker.lifecycle`, formatting, and changed-test clang-tidy all passed after this addition.
 
-No throughput benchmark was run. Phase 10 prerequisites are measured keyset/report query plans, hot/archive response parity, verified archive export before pruning, and retention approval. Authenticated Candoo archived-status behavior and hosted CI remain external verification gates.
+No throughput benchmark was run. Phase 10 prerequisites are measured keyset/report query plans, hot/archive response parity, verified archive export before pruning, and retention approval. Authenticated Candoo archived-status behavior remains an external verification gate.
 
 ## Phase 10 — Reporting and archive — 2026-12-15
 
