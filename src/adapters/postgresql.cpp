@@ -278,6 +278,12 @@ SqlTransaction Database::begin(const OperationContext& context) const {
 
 bool Database::available() const noexcept { return client_ && client_->hasAvailableConnections(); }
 std::size_t Database::pool_size() const noexcept { return pool_size_; }
+void Database::set_operation_timeout(const std::chrono::milliseconds timeout) {
+    if (client_) {
+        client_->setTimeout(static_cast<double>(std::max<std::int64_t>(1, timeout.count())) /
+                            1000.0);
+    }
+}
 void Database::close() {
     if (client_) {
         client_->closeAll();
