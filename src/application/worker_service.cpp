@@ -146,8 +146,7 @@ void WorkerService::run_once(JobContext& context) {
     if (impl_->inbox) {
         impl_->inbox->consume_once(context.operation());
     }
-    if (impl_->submission &&
-        (!impl_->next_submission_flush || now >= *impl_->next_submission_flush)) {
+    if (impl_->submission && now >= impl_->next_submission_flush.value_or(now)) {
         impl_->submission->submit_once(context.operation(), impl_->owner);
         impl_->next_submission_flush =
             now + std::chrono::milliseconds{impl_->config.candoo.batch_flush_ms};
@@ -175,8 +174,8 @@ void WorkerService::run_once(JobContext& context) {
             impl_->refund_pending = false;
             impl_->last_refund = std::chrono::system_clock::now();
         }
-        if (!impl_->last_reconciliation ||
-            now - *impl_->last_reconciliation >= std::chrono::hours{1}) {
+        if (now - impl_->last_reconciliation.value_or(now - std::chrono::hours{1}) >=
+            std::chrono::hours{1}) {
             static_cast<void>(
                 impl_->housekeeping->reconcile_once(context.operation(), impl_->owner));
             impl_->last_reconciliation = now;
