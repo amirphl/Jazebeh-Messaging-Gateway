@@ -160,12 +160,17 @@ TEST(ConfigTest, DiagnosticsNeverContainSecrets) {
 }
 
 TEST(ConfigTest, RedactsCredentialsBodiesAndRecipients) {
-    const auto result = redact("api_key=abc password: xyz body=\"hello world\" 989121234567");
+    const auto result = redact(
+        "api_key=abc password: xyz body=\"hello world\" 989121234567 +989121234568 00989121234569");
     EXPECT_EQ(result.find("abc"), std::string::npos);
     EXPECT_EQ(result.find("xyz"), std::string::npos);
     EXPECT_EQ(result.find("hello world"), std::string::npos);
     EXPECT_EQ(result.find("989121234567"), std::string::npos);
-    EXPECT_NE(result.find("<redacted>"), std::string::npos);
+    EXPECT_EQ(result.find("+989121234568"), std::string::npos);
+    EXPECT_EQ(result.find("00989121234569"), std::string::npos);
+    EXPECT_EQ(result,
+              "api_key=<redacted> password: <redacted> body=<redacted> 98********67 +98********68 "
+              "0098********69");
 }
 
 }  // namespace
