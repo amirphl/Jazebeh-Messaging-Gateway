@@ -72,6 +72,7 @@ add_library(
         src/domain/message.cpp
         src/domain/money.cpp
         src/domain/role.cpp
+        src/domain/timestamp.cpp
         src/entrypoints/http_server.cpp
         src/entrypoints/signal_waiter.cpp
 )
