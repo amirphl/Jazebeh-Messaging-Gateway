@@ -86,6 +86,48 @@ The Phase 1 checks below cover the working tree reviewed on that date, which als
 
 This review added no migration. Existing working-tree migrations V001–V005 cover schemas, identity/finance, messaging/integration, reporting/archive and financial functions. No production benchmark was run. Subsequent phase records document their own prerequisites, migrations and test evidence.
 
+## Phase 2 — Database foundation review — 2026-12-16
+
+Reviewed ordered/checksummed migrations, advisory locking, rollback, bounded Drogon pools, transaction helpers, session timeouts, query metrics, tenant foreign keys, and monthly message/provider partitioning. Updated the undeployed initial `V003` schema with composite registry/tenant and tenant/sender foreign keys for outbound and inbound messages. No new migration was added because there is no deployed database requiring an upgrade path; local databases created with the earlier `V003` checksum must be recreated through the documented development reset workflow.
+
+Made `scripts/db-migrate.sh` and `scripts/migration-status.sh` executable and fixed empty-array expansion on Bash 3.2. Verified status against a fresh database and dry-run migration output without changing the existing development database.
+
+| Verification | Result |
+|---|---|
+| `ctest --preset conan-release --output-on-failure -R '^database[.]workflows$'` | Passed fresh/incremental migration, concurrent lock, rollback, checksum, and all existing workflows; cross-tenant registry, outbound-sender, and inbound-sender inserts are rejected. Each new constraint was also covered by a failing-before/passing-after check. |
+| Migration scripts on macOS Bash 3.2 | Executable entry points passed syntax checks; fresh-database status and migration dry-run completed successfully. |
+| Full native `ctest --preset conan-release --output-on-failure` | All 47 tests passed in 295.14 seconds, including pool contention/rollback, API acceptance, archive reporting, and the complete worker lifecycle. |
+| Packaged migrations and runtime | Container `migrate` and `migration-status` applied/verified V001–V011 in a fresh database; all seven Compose roles passed smoke checks and the sample returned a trace ID. |
+
+No throughput benchmark is relevant to this review. Phase 3 prerequisites remain the existing tenant/API-key/scope/sender/provider-binding implementation and its isolation and revocation tests.
+
+## Phase 3 — Tenant identity, authorization and admin CLI review — 2026-12-17
+
+Reviewed tenant CRUD/disablement, multiple salted scrypt API keys, immediate revocation, rotation, expiry, last-used metadata, scopes, sender assignment, preferred provider binding, rate configuration, and immutable audit attribution. Fixed `sender-revoke` so a missing or cross-tenant assignment returns `sender_assignment_not_found` and creates no audit record instead of reporting a mutation that never occurred. Valid revocation and reassignment remain supported and audited. No migration or public API change was needed.
+
+| Verification | Result |
+|---|---|
+| Real PostgreSQL sender revocation workflow | The regression test failed before the fix because revocation returned status 0 and false success; after the fix, revocation fails with a clear diagnostic and no audit record. Valid revocation, operator/reason attribution, and reassignment passed. |
+| Full native `ctest --preset conan-release --output-on-failure` | All 47 tests passed in 226.80 seconds, including identity, tenant isolation, financial, archive, and worker workflows. |
+| Pinned formatting and identity clang-tidy | Passed the repository formatting gate and the changed identity translation unit. |
+| Packaged admin and runtime smoke | Containerized `sender-revoke` rejected a missing assignment with the expected diagnostic; all seven roles were live/ready and the sample returned a trace ID. |
+
+No throughput benchmark is relevant to this review. Phase 4 prerequisites remain the wallet/ledger schema and dedicated pricing, overflow, idempotency, reconciliation, and financial authorization review.
+
+## Phase 4 — Financial core consistency review — 2026-12-17
+
+Reviewed integer wallet/ledger posting, balanced journals, same-transaction projections, operation-specific money movement, idempotent top-ups and message finalization, checked pricing arithmetic and ambiguity handling, immutable price snapshots, cursor pagination, and consistent reconciliation. Fixed ledger cursors that contained valid Base64URL/JSON but invalid UUID or timestamp values: they now return `400 invalid_cursor` instead of reaching PostgreSQL and returning `503 database_unavailable`. Extracted the existing RFC 3339 validator into a shared domain helper used by both ledger and report cursors. No migration or public contract change was needed.
+
+| Verification | Result |
+|---|---|
+| Ledger cursor regressions through the real API and PostgreSQL | Invalid entry IDs and timestamps each returned 503 before the fix and return 400 afterward; valid cursor paging still passes. |
+| Full native `ctest --preset conan-release --output-on-failure` | All 47 tests passed in 262.85 seconds, including migrations, financial invariants, API acceptance, archive reporting, Candoo contracts, and the complete worker lifecycle. |
+| Changed C++ files with LLVM 23.1.6 clang-format | Passed. The repository-wide local run additionally reports an existing formatting violation in `src/adapters/filesystem_archive.cpp:248`; that file was not changed by this review. |
+| Changed translation units with LLVM 23.1.6 clang-tidy | Passed. The complete 47-file local run additionally reports existing findings in `src/domain/context.cpp:89` and three `noexcept` dependency checks in `src/adapters/dependency_checks.cpp`; those files were not changed by this review. |
+| OpenAPI validation and workflow | Valid contract; compatibility detection and exact-spec Swagger publication passed. |
+
+No throughput benchmark is relevant to this review. Phase 5 prerequisites remain the existing scoped customer API, trusted-proxy handling, fail-closed Redis rate limits, and contract/security integration coverage.
+
 ## Phases 1–3 consistency review — 2026-12-15
 
 Completed the local acceptance review for runtime, database, and tenant identity. Fixed macOS/POSIX process startup and shutdown portability, malformed request-ID handling, SQL placeholder rewriting inside comments and dollar-quoted bodies, detection of missing applied migrations, API-key scope listings, and unsafe SQL text in worker logs. Fixed integration regressions exposed by the same suite: Candoo status request serialization, ambiguous release-journal SQL, provider-response validation, and refund schedule test timing.
@@ -121,6 +163,20 @@ Added migration `V007__financial_invariants.sql`. It enforces operation-specific
 | Container migration and smoke test | V001–V007 applied; all seven roles became healthy and the traced sample request passed. |
 
 No real business tariff was introduced; tests use explicit deterministic values only. No throughput benchmark is relevant to this phase. Phase 5 prerequisites are the finalized OpenAPI contract, scoped authentication middleware, trusted-proxy handling, distributed fail-closed Redis limits, and contract/rate-limit integration coverage.
+
+## Phase 5 — Customer API contract, authentication and rate limiting review — 2026-12-17
+
+Verified the canonical OpenAPI 3.1 contract, exact implemented route/scope parity, byte-identical raw YAML, Swagger UI loading that same document, scoped API-key authentication, tenant isolation, RFC 9457 problem responses, stable request IDs, required idempotency headers, request body and public batch bounds, trusted-forwarded-chain handling, distributed per-key/per-IP limits, rate-limit headers, and fail-closed Redis behavior. Expanded the real API acceptance test to prove exact served documentation, rejection of a 1,001-item batch without an idempotency record, and the 503 problem code/Retry-After response during Redis outage. No implementation mismatch was found, so no production code, migration, or public contract change was needed.
+
+| Verification | Result |
+|---|---|
+| OpenAPI validation and workflow plus Compose configuration | Valid document; implemented route/scope set exactly matches the contract; compatibility detection and exact-spec Swagger publication passed; Compose configuration passed. The compatibility checker remains the documented partial OpenAPI diff, with synthetic removed-path, tightened-schema, added-required-field, required-parameter, and response-schema cases covered. |
+| Authentication, authorization and isolation through the real API/PostgreSQL | Invalid, revoked, expired and disabled-tenant credentials were rejected; missing scopes and cross-tenant access were rejected; rotation and scoped access behaved as documented. |
+| Two-process Redis limits and trusted proxies | Per-key and per-IP limits applied across two API processes; per-IP limiting preceded authentication; forwarded headers were ignored from untrusted peers and the trusted end of forwarded chains was selected; allowed and 429 responses had the documented headers and second-based Retry-After. |
+| Bounds, documentation and failure behavior | Oversized bodies returned the documented empty 413; 1,001-item batches returned 422 without an idempotency record; served YAML was byte-identical and Swagger referenced it; Redis outage returned 503 `rate_limiter_unavailable` with problem JSON and Retry-After. |
+| Full native `ctest --preset conan-release --output-on-failure` | All 47 tests passed in 203.02 seconds, including the expanded API acceptance suite and all later-phase regression workflows. |
+
+No throughput benchmark is relevant to this review. Phase 6 prerequisites remain durable idempotent acceptance, all-or-nothing batch reservation, transactional message/allocation/outbox persistence, and crash-window verification. Hosted execution of the OpenAPI CI job remains an external CI observation gate.
 
 ## Phases 5–6 — Customer API and durable acceptance review — 2026-12-15
 
