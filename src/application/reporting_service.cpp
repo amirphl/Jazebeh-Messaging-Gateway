@@ -17,7 +17,7 @@ bool valid_rfc3339(const std::string& value);
 
 std::string optional_string(const nlohmann::json& filters, const std::string& key) {
     if (!filters.contains(key)) {
-        return {};
+        return std::string{};
     }
     const auto& value = filters.at(key);
     if (!value.is_string()) {
@@ -65,19 +65,21 @@ std::pair<std::string, std::string> range_filter(const nlohmann::json& filters,
     return {from, to};
 }
 
-std::pair<std::string, std::string> cursor(const nlohmann::json& filters,
-                                           const std::string& time_field) {
+void cursor(const nlohmann::json& filters, const std::string& time_field, std::string& time,
+            std::string& id) {
+    time.clear();
+    id.clear();
     const auto encoded = optional_string(filters, "cursor");
     if (encoded.empty()) {
-        return {};
+        return;
     }
     try {
         const auto value = nlohmann::json::parse(base64url_decode(encoded));
-        const auto id = value.at("id").get<std::string>();
+        id = value.at("id").get<std::string>();
         if (!is_uuid(id)) {
             throw ServiceError{400, "invalid_cursor", "report cursor is invalid"};
         }
-        return {value.at(time_field).get<std::string>(), id};
+        time = value.at(time_field).get<std::string>();
     } catch (const std::exception&) {
         throw ServiceError{400, "invalid_cursor", "report cursor is invalid"};
     }
@@ -148,7 +150,9 @@ nlohmann::json ReportingService::messages(const OperationContext& context,
     validate_type_status(type, status);
     const auto include_body = filters.value("include_body", false);
     const auto limit = page_limit(filters, config_);
-    const auto [after_time, after_id] = cursor(filters, "created_at");
+    std::string after_time;
+    std::string after_id;
+    cursor(filters, "created_at", after_time, after_id);
     if (!valid_rfc3339(after_time)) {
         throw ServiceError{400, "invalid_cursor", "report cursor timestamp is invalid"};
     }
@@ -191,15 +195,11 @@ nlohmann::json ReportingService::messages(const OperationContext& context,
         "WHERE (? = '' OR (accepted_at, combined.id) < "
         "(NULLIF(?, '')::timestamptz, ?::uuid)) "
         "ORDER BY accepted_at DESC, combined.id DESC LIMIT ?::integer";
-    const auto bind = [&](auto&& call) {
-        return call(tenant_id, from, to, provider, provider, type, type, sender, sender, status,
-                    status, reference, reference, tenant_id, from, to, provider, provider, type,
-                    type, sender, sender, status, status, reference, reference, include_body,
-                    after_time, after_time, cursor_id, limit + 1);
-    };
-    const auto result = bind([&](auto&&... arguments) {
-        return database_.execute(context, sql, std::forward<decltype(arguments)>(arguments)...);
-    });
+    const auto result =
+        database_.execute(context, sql, tenant_id, from, to, provider, provider, type, type, sender,
+                          sender, status, status, reference, reference, tenant_id, from, to,
+                          provider, provider, type, type, sender, sender, status, status, reference,
+                          reference, include_body, after_time, after_time, cursor_id, limit + 1);
     auto items = nlohmann::json::array();
     const auto count = std::min<std::size_t>(result.size(), static_cast<std::size_t>(limit));
     for (std::size_t index = 0; index < count; ++index) {
@@ -323,7 +323,9 @@ nlohmann::json ReportingService::inbound(const OperationContext& context,
         throw ServiceError{400, "invalid_filter", "from_number must be an Iranian mobile number"};
     }
     const auto limit = page_limit(filters, config_);
-    const auto [after_time, after_id] = cursor(filters, "received_at");
+    std::string after_time;
+    std::string after_id;
+    cursor(filters, "received_at", after_time, after_id);
     if (!valid_rfc3339(from) || !valid_rfc3339(to) || !valid_rfc3339(after_time)) {
         throw ServiceError{400, "invalid_filter", "inbound timestamps must use RFC 3339 format"};
     }
