@@ -2,7 +2,7 @@
 
 Jazebeh is a C++23 multi-tenant messaging gateway. The approved v1 architecture uses a modular monolith with separately runnable API and worker roles, PostgreSQL as the source of truth, Kafka for durable work notifications, and Redis for distributed rate limiting and short-lived caching.
 
-**Current status:** Phases 1–10 have local implementation records. The gateway includes runtime/health foundations, migrations, tenant identity and admin operations, financial core, scoped customer APIs, distributed rate limiting, durable acceptance, provider submission, delivery-status reconciliation, settlement/refunds, tenant-isolated inbound SMS, hot/archived reporting, and verified archive pruning. Hosted CI review, authenticated Candoo sandbox verification, and production launch gates remain separate.
+**Current status:** Phases 1–10 have local implementation records. The gateway includes runtime/health foundations, migrations, tenant identity and admin operations, financial core, scoped customer APIs, distributed rate limiting, durable acceptance, provider submission, delivery-status reconciliation, settlement/refunds, tenant-isolated inbound SMS, hot/archived reporting, and verified archive pruning. Authenticated Candoo sandbox verification and production launch gates remain separate.
 
 ## Documents
 
@@ -50,10 +50,11 @@ docker run --rm -it \
 Inside the container, resolve dependencies exclusively from the committed lockfile, then configure, build and test:
 
 ```bash
+./scripts/prepare-linux-dependencies.sh
 conan install . \
   --profile:all=conan/profiles/linux-gcc13 \
   --lockfile=conan.lock \
-  --build=missing
+  --build='*'
 cmake --preset conan-release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
 cmake --build --preset conan-release --parallel
 ctest --preset conan-release --output-on-failure
@@ -123,8 +124,8 @@ It warns if no
 HTTPS or all-protocol proxy is configured, but still attempts a direct
 connection. If Conan Center returns 403, check that your proxy is running and
 accessible; a proxy is not necessary on every network. The script does not
-check proxy connectivity. Dependency installation was verified on Intel macOS;
-the native gateway build itself has not yet been verified.
+check proxy connectivity. Dependency installation and the native gateway build
+have been verified on Intel macOS.
 
 ## Quality and security checks
 
@@ -136,7 +137,7 @@ Run these commands in the development container after Conan install and CMake co
 ./scripts/check-dependencies.sh
 ```
 
-The dependency check validates the restored Conan graph offline and audits the Python build-tool dependency set with `pip-audit`, without requiring an access token. GitHub Actions also compiles warnings as errors, runs unit and CLI tests, and runs CodeQL on Ubuntu 24.04. Build, test, formatting and clang-tidy use the pinned Alpine environment.
+The dependency check validates the restored Conan graph offline, rejects missing or invalid packages, and audits the Python build-tool dependency set with `pip-audit`, without requiring an access token. Static analysis uses LLVM's parallel driver with four jobs by default; set `JAZEBEH_STATIC_ANALYSIS_JOBS` to adjust local resource usage. GitHub Actions also compiles warnings as errors, runs unit and CLI tests, and runs CodeQL on Ubuntu 24.04. Build, test, formatting and clang-tidy use the pinned Alpine environment.
 
 ## Local runtime
 
@@ -286,6 +287,6 @@ Secrets are accepted only through files. Diagnostics report `*_configured` boole
 
 ## Repository policy
 
-Development occurs on short-lived branches and pull requests into `main`. The hosted `main` branch must require the four CI checks, disallow force pushes and deletions, and require review before merge. Branch protection must be configured on the Git host after a remote is added; it cannot be represented by local Git metadata alone.
+Development occurs on short-lived branches and pull requests into `main`. Review each increment against its acceptance criteria and verification record before merging.
 
 Do not commit credentials, production secrets, generated build output, or floating production image tags. Review each increment against the acceptance criteria and verification record before advancing to the next phase.
