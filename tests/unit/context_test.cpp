@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <chrono>
 #include <future>
 
@@ -56,8 +57,22 @@ TEST(ContextTest, SafeMetadataRejectsSensitiveKeys) {
     auto context = context_with_timeout(100ms);
     context.set_metadata("stage", "test");
     EXPECT_EQ(context.metadata().at("stage"), "test");
-    EXPECT_THROW(context.set_metadata("api_key", "not-allowed"), std::invalid_argument);
-    EXPECT_THROW(context.set_metadata("recipient", "989121234567"), std::invalid_argument);
+    const std::array keys{"api_key", "API_KEY",  "api-key",  "ApiKey",
+                          "APIKEY",  "Password", "recipient"};
+    for (const auto* const key : keys) {
+        EXPECT_THROW(context.set_metadata(key, "not-allowed"), std::invalid_argument) << key;
+    }
+}
+
+TEST(ContextTest, MetadataCannotReplaceStructuredLogFields) {
+    auto context = context_with_timeout(100ms);
+    const std::array fields{"timestamp", "level",   "role",       "version",
+                            "host",      "event",   "request_id", "correlation_id",
+                            "trace_id",  "span_id", "tenant_id"};
+    for (const auto* const field : fields) {
+        EXPECT_THROW(context.set_metadata(field, "replacement"), std::invalid_argument) << field;
+    }
+    EXPECT_THROW(context.set_metadata("Trace_Id", "replacement"), std::invalid_argument);
 }
 
 TEST(ContextTest, JobContextDelegatesToExplicitOperation) {
