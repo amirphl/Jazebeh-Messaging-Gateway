@@ -6,6 +6,7 @@
 #include "application/identity_service.hpp"
 #include "application/service_error.hpp"
 #include "domain/crypto.hpp"
+#include "domain/timestamp.hpp"
 
 namespace jazebeh {
 namespace {
@@ -75,6 +76,9 @@ nlohmann::json FinanceService::ledger(const OperationContext& context, const std
             const auto decoded = nlohmann::json::parse(base64url_decode(cursor));
             after_time = decoded.at("created_at").get<std::string>();
             after_id = decoded.at("entry_id").get<std::string>();
+            if (after_time.empty() || !valid_rfc3339(after_time) || !is_uuid(after_id)) {
+                throw ServiceError{400, "invalid_cursor", "ledger cursor is invalid"};
+            }
         } catch (const std::exception&) {
             throw ServiceError{400, "invalid_cursor", "ledger cursor is invalid"};
         }
