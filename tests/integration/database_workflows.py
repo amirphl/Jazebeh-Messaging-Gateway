@@ -22,7 +22,7 @@ def run(command, environment=None, expected=0, timeout=45):
 def psql(database, query, expected=0):
     return run(
         ["psql", "-q", "-h", "127.0.0.1", "-p", "15432", "-U", "jazebeh_app", "-d", database,
-         "-v", "ON_ERROR_STOP=1", "-Atc", query],
+         "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose", "-Atc", query],
         expected=expected,
     )
 
@@ -98,12 +98,14 @@ def main():
         assert psql(database, "SELECT count(*) FROM integration.schema_migrations WHERE version = 'V999'").stdout.strip() == "0"
         (migration_copy / "V999__rollback_check.sql").unlink()
 
-        def admin_json(command, document, operator="integration", reason="automated verification"):
+        def admin_json(command, document, operator="integration", reason="automated verification",
+                       expected=0):
             payload = work / "input.json"
             payload.write_text(json.dumps(document))
             result = run(admin + ["--command", command, "--operator", operator,
-                                  "--reason", reason, "--input", str(payload)], environment)
-            return json.loads(result.stdout)
+                                  "--reason", reason, "--input", str(payload)], environment,
+                         expected=expected)
+            return json.loads(result.stdout) if expected == 0 else result
 
         tenant = admin_json("tenant-create", {"name": "Integration Tenant"})
         tenant_id = tenant["tenant_id"]
@@ -113,6 +115,69 @@ def main():
         sender = admin_json("sender-upsert", {"provider_number": "982100001234", "label": "Test sender"})
         admin_json("sender-assign", {"tenant_id": tenant_id, "sender_id": sender["sender_id"]})
         admin_json("provider-bind", {"tenant_id": tenant_id, "provider_id": "candoo"})
+
+        other_tenant = admin_json("tenant-create", {"name": "Schema isolation tenant"})["tenant_id"]
+        other_sender = admin_json("sender-upsert", {
+            "provider_number": "982100001235", "label": "Other tenant sender"})
+        admin_json("sender-assign", {"tenant_id": other_tenant,
+                                     "sender_id": other_sender["sender_id"]})
+
+        def assert_message_relationship_rejected(registry_tenant, message_tenant, message_sender,
+                                                 client_message_id, expected_constraint):
+            registry_id = psql(
+                database,
+                f"INSERT INTO messaging.message_registry(id, tenant_id, client_message_id, accepted_at) "
+                f"VALUES (gen_random_uuid(), '{registry_tenant}', '{client_message_id}', clock_timestamp()) "
+                "RETURNING id").stdout.strip()
+            rejected = psql(database,
+                 f"INSERT INTO messaging.messages(id, tenant_id, accepted_at, sender_id, recipient, body, "
+                 f"message_type, encoding, segment_count, status, provider_id, pricing_rule_version, "
+                 f"pricing_breakdown, reserved_toman) VALUES ('{registry_id}', '{message_tenant}', "
+                 f"clock_timestamp(), '{message_sender}', '989121234567', 'tenant isolation', 'standard', "
+                 "'gsm7', 1, 'accepted', 'candoo', 'v1', '{}', 0)",
+                 expected=1)
+            assert "23503" in rejected.stderr and expected_constraint in rejected.stderr, rejected.stderr
+
+        assert_message_relationship_rejected(
+            tenant_id, other_tenant, other_sender["sender_id"], "cross-tenant-registry",
+            "messages_registry_tenant_fk")
+        assert_message_relationship_rejected(
+            tenant_id, tenant_id, other_sender["sender_id"], "cross-tenant-sender",
+            "messages_tenant_sender_fk")
+        rejected_inbound = psql(database,
+             f"INSERT INTO messaging.inbound_messages(tenant_id, sender_id, provider_id, "
+             f"provider_message_id, from_number, body, received_at) VALUES ('{tenant_id}', "
+             f"'{other_sender['sender_id']}', 'candoo', 9223372036854770000, '989121234567', "
+             "'cross-tenant inbound', clock_timestamp())",
+             expected=1)
+        assert "23503" in rejected_inbound.stderr and "inbound_tenant_sender_fk" in rejected_inbound.stderr, rejected_inbound.stderr
+
+        audit_before = psql(database, "SELECT count(*) FROM audit.records").stdout.strip()
+        rejected_revocation = admin_json("sender-revoke", {"tenant_id": tenant_id,
+                                         "sender_id": other_sender["sender_id"]}, expected=2)
+        assert rejected_revocation.returncode == 2
+        assert "sender assignment does not exist for this tenant" in rejected_revocation.stderr
+        assert psql(database, "SELECT count(*) FROM audit.records").stdout.strip() == audit_before
+        assert psql(database, f"SELECT count(*) FROM identity.tenant_senders WHERE tenant_id = '{other_tenant}' "
+                              f"AND sender_id = '{other_sender['sender_id']}' AND revoked_at IS NULL").stdout.strip() == "1"
+        revoked = admin_json("sender-revoke", {"tenant_id": other_tenant,
+                                                "sender_id": other_sender["sender_id"]})
+        assert revoked["assigned"] is False
+        assert psql(database, f"SELECT count(*) FROM identity.tenant_senders WHERE tenant_id = '{other_tenant}' "
+                              f"AND sender_id = '{other_sender['sender_id']}' AND revoked_at IS NOT NULL").stdout.strip() == "1"
+        revocation_audit = admin_json("audit-query", {"tenant_id": other_tenant, "limit": 100})["items"]
+        assert any(item["action"] == "sender-revoke" and item["operator"] == "integration" and
+                   item["reason"] == "automated verification" for item in revocation_audit)
+        reassigned = admin_json("sender-assign", {"tenant_id": other_tenant,
+                                                  "sender_id": other_sender["sender_id"]})
+        assert reassigned["assigned"] is True
+        assert psql(database, f"SELECT count(*) FROM identity.tenant_senders WHERE tenant_id = '{other_tenant}' "
+                              f"AND sender_id = '{other_sender['sender_id']}' AND revoked_at IS NULL").stdout.strip() == "1"
+        assignment_audit = admin_json("audit-query", {"tenant_id": other_tenant, "limit": 100})["items"]
+        assert any(item["action"] == "sender-assign" and item["entity_id"] == other_sender["sender_id"] and
+                   item["tenant_id"] == other_tenant and item["operator"] == "integration" and
+                   item["reason"] == "automated verification" for item in assignment_audit)
+
         key = admin_json("api-key-create", {
             "tenant_id": tenant_id, "name": "integration-key",
             "scopes": ["messages:send", "messages:read", "account:read", "reports:read", "senders:read", "inbound:read"],
