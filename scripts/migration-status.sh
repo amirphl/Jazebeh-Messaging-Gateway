@@ -10,7 +10,7 @@ while (($#)); do
     esac
     shift
 done
-operation_init "migration-status" "${dry[@]}"
+operation_init "migration-status" ${dry[@]+"${dry[@]}"}
 gateway="${JAZEBEH_GATEWAY_BIN:-${root}/build/Release/jazebeh-gateway}"
 run_operation test -x "${gateway}"
 run_operation "${gateway}" --role admin --command migration-status --config "${JAZEBEH_CONFIG:-${root}/config/app.development.toml}"
