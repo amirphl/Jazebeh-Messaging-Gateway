@@ -245,7 +245,7 @@ void export_messages(SqlTransaction& transaction, const OperationContext& contex
 
 void export_table(SqlTransaction& transaction, const OperationContext& context,
                   const PartitionRange& range, const std::string& type, const std::string& table,
-                  const std::string& time_column, std::int64_t ArchiveCounts::* member,
+                  const std::string& time_column, std::int64_t ArchiveCounts::*member,
                   std::ofstream& output, ArchiveCounts& exported, ArchiveLease& lease) {
     std::string after_time;
     std::string after_id{zero_uuid};
