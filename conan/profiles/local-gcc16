@@ -1,0 +1,17 @@
+[settings]
+arch=x86_64
+build_type=Release
+compiler=gcc
+compiler.cppstd=23
+compiler.libcxx=libstdc++11
+compiler.version=16
+os=Linux
+
+[conf]
+tools.build:compiler_executables={"c":"gcc","cpp":"g++"}
+tools.cmake:cmake_program=/usr/bin/cmake
+tools.cmake.cmaketoolchain:generator=Ninja
+
+[buildenv]
+CC=gcc
+CXX=g++
