@@ -1,0 +1,132 @@
+# Non-secret example configuration. Production secrets must be mounted as files.
+# Values are illustrative. Do not enable provider submission until the contracted
+# Candoo messages/second and (if applicable) requests/second limits are confirmed.
+
+[app]
+name = "jazebeh-messaging-gateway"
+environment = "development" # development | production
+public_base_url = "https://api.jazebeh.ir"
+timezone = "Asia/Tehran"
+log_level = "info"
+
+[http]
+bind_address = "0.0.0.0"
+port = 8080
+max_body_bytes = 1048576
+request_timeout_ms = 10000
+shutdown_grace_ms = 15000
+max_in_flight = 128
+health_check_interval_ms = 2000
+# Comma-separated HAProxy source addresses; forwarded headers are ignored from all others.
+trusted_proxies = "127.0.0.1"
+default_ip_requests_per_second = 1000
+default_ip_burst = 1000
+openapi_path = "/etc/jazebeh/openapi-v1.yaml"
+
+[database]
+host = "127.0.0.1"
+port = 5432
+database = "jazebeh"
+username = "jazebeh_app"
+password_file = "/run/secrets/postgres_password"
+sslmode = "verify-full"
+root_ca_file = "/run/secrets/postgres_ca.crt"
+client_cert_file = "/run/secrets/postgres_client.crt"
+client_key_file = "/run/secrets/postgres_client.key"
+total_pool_budget = 64
+deployment_slots = 1
+api_pool_size = 8
+worker_pool_size = 5
+connect_timeout_ms = 3000
+statement_timeout_ms = 5000
+lock_timeout_ms = 1500
+migrations_path = "/etc/jazebeh/migrations"
+
+[kafka]
+brokers = "127.0.0.1:9093"
+security_protocol = "SASL_SSL"
+sasl_mechanism = "SCRAM-SHA-512"
+username_file = "/run/secrets/kafka_username"
+password_file = "/run/secrets/kafka_password"
+ca_file = "/run/secrets/kafka_ca.crt"
+connect_timeout_ms = 3000
+consumer_group_prefix = "jazebeh"
+producer_enable_idempotence = true
+producer_acks = "all"
+auto_create_topics = false
+
+[redis]
+host = "127.0.0.1"
+port = 6380
+username = "jazebeh_app"
+password_file = "/run/secrets/redis_password"
+tls = true
+pool_size = 16
+command_timeout_ms = 100
+maxmemory_policy = "noeviction"
+
+[rate_limit]
+fail_closed = true
+# Set per-key and per-IP limits in tenant/API-key configuration.
+# No customer message quotas or customer-configurable message burst quotas in v1.
+
+[candoo]
+enabled = false
+base_url = "https://api.candoosms.com"
+api_key_file = "/run/secrets/candoo_api_key"
+# REQUIRED before enabled=true in production. Zero intentionally fails validation.
+max_messages_per_second = 0
+# Optional only if Candoo separately specifies an HTTP request TPS ceiling.
+max_requests_per_second = 0
+max_in_flight_requests = 16
+max_batch_size = 100
+status_batch_size = 100
+batch_flush_ms = 5
+first_status_poll_minutes = 15
+verification_minutes = 60
+connect_timeout_ms = 3000
+request_timeout_ms = 10000
+max_http_retries = 8
+retry_base_ms = 500
+retry_max_ms = 300000
+reconciliation_delay_ms = 30000
+reconciliation_max_age_hours = 24
+
+[messaging]
+max_public_batch_size = 1000
+
+[finance]
+currency = "TOMAN"
+refund_min_age_hours = 72
+refund_schedule = "0 3 * * *"
+refund_timezone = "Asia/Tehran"
+# Pricing policy/rules are stored and versioned in PostgreSQL.
+# Do not configure a hard-coded per-SMS price here.
+
+[reporting]
+default_page_size = 100
+max_page_size = 1000
+max_report_range_days = 366
+
+[retention]
+hot_message_months = 1
+archive_enabled = false
+archive_safety_days = 14
+keep_reporting_rollups = true
+# No partition may be dropped while archive_enabled=false or before verification.
+
+[observability]
+enabled = true
+otlp_endpoint = "http://127.0.0.1:4318"
+sentry_dsn_file = "/run/secrets/sentry_dsn"
+metrics_bind_address = "127.0.0.1"
+metrics_port = 9090
+trace_sample_ratio = 0.05
+export_timeout_ms = 5000
+
+[admission]
+max_pending_messages = 10000000
+max_pending_age_seconds = 86400
+max_outbox_backlog = 1000000
+min_postgres_free_disk_gb = 30
+max_db_pool_wait_ms = 500
