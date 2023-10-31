@@ -1,0 +1,123 @@
+[app]
+name = "jazebeh-messaging-gateway"
+environment = "development"
+public_base_url = "http://127.0.0.1:8080"
+timezone = "Asia/Tehran"
+log_level = "info"
+
+[http]
+bind_address = "0.0.0.0"
+port = 8080
+max_body_bytes = 1048576
+request_timeout_ms = 10000
+shutdown_grace_ms = 15000
+max_in_flight = 128
+health_check_interval_ms = 2000
+trusted_proxies = ""
+default_ip_requests_per_second = 1000
+default_ip_burst = 1000
+openapi_path = "openapi/openapi-v1.yaml"
+
+[database]
+host = "postgres"
+port = 5432
+database = "jazebeh"
+username = "jazebeh_app"
+password_file = ""
+sslmode = "disable"
+root_ca_file = ""
+client_cert_file = ""
+client_key_file = ""
+total_pool_budget = 64
+deployment_slots = 1
+api_pool_size = 8
+worker_pool_size = 5
+connect_timeout_ms = 3000
+statement_timeout_ms = 5000
+lock_timeout_ms = 1500
+migrations_path = "migrations"
+
+[kafka]
+brokers = "kafka:9092"
+security_protocol = "PLAINTEXT"
+sasl_mechanism = "SCRAM-SHA-512"
+username_file = ""
+password_file = ""
+ca_file = ""
+connect_timeout_ms = 3000
+consumer_group_prefix = "jazebeh"
+producer_enable_idempotence = true
+producer_acks = "all"
+auto_create_topics = false
+
+[redis]
+host = "redis"
+port = 6379
+username = "default"
+password_file = ""
+tls = false
+ca_file = ""
+client_cert_file = ""
+client_key_file = ""
+pool_size = 16
+command_timeout_ms = 500
+maxmemory_policy = "noeviction"
+
+[rate_limit]
+fail_closed = true
+
+[candoo]
+enabled = false
+base_url = "http://mock-candoo:8080"
+api_key_file = ""
+max_messages_per_second = 0
+max_requests_per_second = 0
+max_in_flight_requests = 16
+max_batch_size = 100
+status_batch_size = 100
+batch_flush_ms = 5
+first_status_poll_minutes = 15
+verification_minutes = 60
+connect_timeout_ms = 3000
+request_timeout_ms = 10000
+max_http_retries = 8
+retry_base_ms = 500
+retry_max_ms = 300000
+reconciliation_delay_ms = 30000
+reconciliation_max_age_hours = 24
+
+[messaging]
+max_public_batch_size = 1000
+
+[finance]
+currency = "TOMAN"
+refund_min_age_hours = 72
+refund_schedule = "0 3 * * *"
+refund_timezone = "Asia/Tehran"
+
+[reporting]
+default_page_size = 100
+max_page_size = 1000
+max_report_range_days = 366
+
+[retention]
+hot_message_months = 1
+archive_enabled = false
+archive_safety_days = 14
+keep_reporting_rollups = true
+
+[observability]
+enabled = true
+otlp_endpoint = "http://otel-collector:4318"
+sentry_dsn_file = ""
+metrics_bind_address = "127.0.0.1"
+metrics_port = 9090
+trace_sample_ratio = 1.0
+export_timeout_ms = 5000
+
+[admission]
+max_pending_messages = 10000000
+max_pending_age_seconds = 86400
+max_outbox_backlog = 1000000
+min_postgres_free_disk_gb = 30
+max_db_pool_wait_ms = 500
