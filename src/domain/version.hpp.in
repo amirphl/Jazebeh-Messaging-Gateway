@@ -1,0 +1,10 @@
+#pragma once
+
+#include <string_view>
+
+namespace jazebeh {
+
+inline constexpr std::string_view application_name{"jazebeh-gateway"};
+inline constexpr std::string_view version{"@PROJECT_VERSION@"};
+
+}  // namespace jazebeh
