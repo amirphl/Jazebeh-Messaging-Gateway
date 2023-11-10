@@ -1,0 +1,152 @@
+# Jazebeh Messaging Gateway
+
+Jazebeh is a C++23 multi-tenant messaging gateway. The approved v1 architecture uses a modular monolith with separately runnable API and worker roles, PostgreSQL as the source of truth, Kafka for durable work notifications, and Redis for distributed rate limiting and short-lived caching.
+
+**Current status:** Phase 1 local runtime foundation. The gateway starts seven explicit roles with typed configuration, structured logs, OpenTelemetry, dependency health checks, and graceful shutdown. The working tree also contains migrations and customer acceptance, identity, and finance paths. Worker roles currently emit heartbeats. Provider submission and production launch remain open.
+
+## Documents
+
+- [Implementation order](docs/implementation-order.md)
+- [Implementation status](docs/implementation-status.md)
+- [Public OpenAPI contract](openapi/openapi-v1.yaml)
+- [Non-secret example configuration](config/app.example.toml)
+- [Deployment requirements](deploy/README.md)
+- [Operational script requirements](scripts/README.md)
+
+## Pinned toolchain
+
+| Component | Version |
+|---|---|
+| Build and CI image | Alpine 3.20.3, digest `sha256:1e42bbe2508154c9126d48c2b8a75420c3544343bf86fd041fb7527e017a4b4a` |
+| Compiler | GCC 13.2.1 |
+| Language | C++23, without compiler extensions |
+| CMake | 3.29.3 |
+| Ninja | 1.12.1 |
+| Conan | 2.35.0 |
+| GoogleTest | 1.17.0, resolved through `conan.lock` |
+| Runtime libraries | Drogon 1.9.14, toml++ 3.4.0, spdlog 1.17.0, OpenTelemetry 1.22.0, libpq 16.15, librdkafka 2.11.1, redis-plus-plus 1.3.15 |
+| Formatting/static analysis | LLVM 18.1.6 |
+
+Ubuntu 24.04 is a supported server host OS, not a requirement for build or application containers. No service credentials are needed to build or test.
+
+## Build with Docker
+
+Build the pinned development image:
+
+```bash
+docker build --file deploy/ci/Dockerfile --tag jazebeh-ci:phase0 .
+```
+
+Start an isolated build shell with the repository mounted and an unprivileged user:
+
+```bash
+docker run --rm -it \
+  --user "$(id -u):$(id -g)" \
+  --env HOME=/tmp/jazebeh-home \
+  --volume "$PWD:/workspace" \
+  jazebeh-ci:phase0
+```
+
+Inside the container, resolve dependencies exclusively from the committed lockfile, then configure, build and test:
+
+```bash
+conan install . \
+  --profile:all=conan/profiles/linux-gcc13 \
+  --lockfile=conan.lock \
+  --build=missing
+cmake --preset conan-release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+cmake --build --preset conan-release --parallel
+ctest --preset conan-release --output-on-failure
+./build/Release/jazebeh-gateway --version
+```
+
+The final command prints
+
+```text
+jazebeh-gateway 0.2.0
+```
+
+Conan creates `build/Release` and a local `CMakeUserPresets.json`; both are ignored by Git.
+
+## Native build on Arch Linux
+
+On x86_64 Arch with GCC 16, use the local Conan profile. The example assumes CMake, Ninja and the repository's Python virtual environment are available. Use a separate checkout for native and container builds because the generated presets contain absolute paths.
+
+```bash
+source .venv/bin/activate
+conan install . --profile:all=conan/profiles/local-gcc16 --lockfile=conan.lock --build=missing
+cmake --preset conan-release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+cmake --build --preset conan-release
+ctest --preset conan-release --output-on-failure
+```
+
+For a fresh checkout, create the environment with `python -m venv .venv` and install the pinned Python tools with `.venv/bin/pip install -r requirements-dev.txt`. Conan supplies GoogleTest. Use the Alpine toolchain above to reproduce the CI compiler and LLVM checks.
+
+## Quality and security checks
+
+Run these commands in the development container after Conan install and CMake configure:
+
+```bash
+./scripts/check-format.sh
+./scripts/check-static-analysis.sh build/Release
+./scripts/check-dependencies.sh
+```
+
+The dependency check validates the restored Conan graph offline and audits the Python build-tool dependency set with `pip-audit`, without requiring an access token. GitHub Actions also compiles warnings as errors, runs unit and CLI tests, and runs CodeQL on Ubuntu 24.04. Build, test, formatting and clang-tidy use the pinned Alpine environment.
+
+## Local runtime
+
+Start PostgreSQL, single-broker Kafka in KRaft mode, Redis, the deterministic Candoo mock, the OpenTelemetry Collector, and all application roles with one command:
+
+```bash
+./scripts/dev/up.sh
+```
+
+No production credentials are required. Development-only trust/no-auth listeners are confined to the local Compose environment; production configuration rejects them. Verify every role and the sample request:
+
+```bash
+python3 scripts/dev/smoke.py
+./scripts/dev/down.sh
+```
+
+`./scripts/dev/reset.sh --dry-run` shows the destructive local-volume reset without running it. Use `./scripts/dev/up.sh --no-build` to reuse the existing gateway image.
+
+The API listens on `127.0.0.1:8080`. Outbox relay, submit worker, status worker, inbound sync worker, refund worker, and admin health listeners use ports 8081 through 8086 respectively. Every role supports `/health/live`, `/health/ready`, and `/version`. Readiness checks PostgreSQL, Kafka, and Redis; liveness does not depend on them. `GET /internal/runtime/sample` demonstrates explicit controller → application → dependency context propagation and returns a trace ID.
+
+View structured request logs and exported telemetry:
+
+```bash
+curl -H 'X-Request-Id: local-sample' http://127.0.0.1:8080/internal/runtime/sample
+docker compose -f deploy/compose/development.yml logs api
+docker compose -f deploy/compose/development.yml logs otel-collector
+```
+
+For a native gateway process, start only the dependencies with `./scripts/dev/up-dependencies.sh`, then override their addresses:
+
+```bash
+export JAZEBEH__DATABASE__HOST=127.0.0.1
+export JAZEBEH__DATABASE__PORT=15432
+export JAZEBEH__KAFKA__BROKERS=127.0.0.1:19094
+export JAZEBEH__REDIS__HOST=127.0.0.1
+export JAZEBEH__REDIS__PORT=16379
+export JAZEBEH__OBSERVABILITY__OTLP_ENDPOINT=http://127.0.0.1:4318
+./build/Release/jazebeh-gateway --role api --config config/app.development.toml
+```
+
+## Configuration
+
+`config/app.development.toml` is the local non-secret configuration. `config/app.example.toml` documents production settings. Environment overrides use `JAZEBEH__SECTION__KEY`, for example `JAZEBEH__HTTP__PORT=9080` and `JAZEBEH__DATABASE__HOST=127.0.0.1`. CLI role/config arguments take precedence over their environment equivalents; environment scalar values override the TOML file. Unknown keys, type errors, invalid URLs/limits/pools, missing required secret files, and unsafe production settings stop startup.
+
+Validate and print redacted diagnostics without opening dependency clients:
+
+```bash
+./build/Release/jazebeh-gateway --role admin --check-config --config config/app.development.toml
+```
+
+Secrets are accepted only through files. Diagnostics report `*_configured` booleans, never secret values. Logs redact credentials, message bodies, and full recipient numbers. OTLP traces and metrics use `observability.otlp_endpoint`; set `JAZEBEH__OBSERVABILITY__ENABLED=false` to disable exporters in isolated tests.
+
+## Repository policy
+
+Development occurs on short-lived branches and pull requests into `main`. The hosted `main` branch must require the three CI checks, disallow force pushes and deletions, and require review before merge. Branch protection must be configured on the Git host after a remote is added; it cannot be represented by local Git metadata alone.
+
+Do not commit credentials, production secrets, generated build output, or floating production image tags. Review each increment against the acceptance criteria and verification record before advancing to the next phase.
