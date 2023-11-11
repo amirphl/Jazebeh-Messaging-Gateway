@@ -1,0 +1,27 @@
+name: Set up the pinned C++ toolchain
+description: Install GCC 13 and the locked build tools on Alpine Linux.
+
+runs:
+  using: composite
+  steps:
+    - name: Install system packages
+      shell: sh
+      run: |
+        set -eu
+        apk add --no-cache \
+          bash \
+          clang18-extra-tools=18.1.6-r0 \
+          cmake=3.29.3-r0 \
+          g++=13.2.1_git20240309-r1 \
+          gcc=13.2.1_git20240309-r1 \
+          git \
+          linux-headers \
+          make \
+          perl \
+          ninja-build=1.12.1-r0 \
+          ninja-is-really-ninja=1.12.1-r0 \
+          py3-pip \
+          python3
+    - name: Install pinned Python build tools
+      shell: sh
+      run: python3 -m pip install --break-system-packages --requirement requirements-dev.txt
