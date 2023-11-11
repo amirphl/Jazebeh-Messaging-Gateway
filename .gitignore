@@ -1,0 +1,10 @@
+/build/
+/.cache/
+/.venv/
+CMakeUserPresets.json
+compile_commands.json
+*.log
+.env
+.env.*
+*.pem
+*.key
