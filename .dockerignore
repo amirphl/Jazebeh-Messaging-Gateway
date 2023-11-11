@@ -1,0 +1,7 @@
+.git
+.build
+build
+.venv
+.cache
+CMakeUserPresets.json
+*.log
