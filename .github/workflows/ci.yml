@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CC: gcc
+  CXX: g++
+  CLANG_FORMAT: /usr/lib/llvm18/bin/clang-format
+  CLANG_TIDY: /usr/lib/llvm18/bin/clang-tidy
+  CONAN_PROFILE: conan/profiles/linux-gcc13
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    container:
+      image: alpine:3.20.3@sha256:1e42bbe2508154c9126d48c2b8a75420c3544343bf86fd041fb7527e017a4b4a
+    steps:
+      - name: Install runtime for JavaScript actions
+        run: apk add --no-cache libstdc++
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: ./.github/actions/setup-toolchain
+      - name: Restore locked dependencies
+        run: conan install . --profile:all="${CONAN_PROFILE}" --lockfile=conan.lock --build=missing
+      - name: Configure
+        run: cmake --preset conan-release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+      - name: Build
+        run: cmake --build --preset conan-release --parallel
+      - name: Test
+        run: ctest --preset conan-release --output-on-failure
+      - name: Check version command
+        run: ./build/Release/jazebeh-gateway --version
+
+  formatting-and-static-analysis:
+    runs-on: ubuntu-24.04
+    container:
+      image: alpine:3.20.3@sha256:1e42bbe2508154c9126d48c2b8a75420c3544343bf86fd041fb7527e017a4b4a
+    steps:
+      - name: Install runtime for JavaScript actions
+        run: apk add --no-cache libstdc++
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: ./.github/actions/setup-toolchain
+      - name: Restore locked dependencies
+        run: conan install . --profile:all="${CONAN_PROFILE}" --lockfile=conan.lock --build=missing
+      - name: Configure
+        run: cmake --preset conan-release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+      - name: Check formatting
+        run: ./scripts/check-format.sh
+      - name: Run static analysis
+        run: ./scripts/check-static-analysis.sh build/Release
+
+  dependency-and-security:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install the CodeQL build and audit tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ci-tools"
+          "$RUNNER_TEMP/ci-tools/bin/pip" install -r requirements-dev.txt cmake==3.29.3
+          echo "$RUNNER_TEMP/ci-tools/bin" >> "$GITHUB_PATH"
+          test "$(g++ -dumpversion)" = 13
+      - name: Restore locked dependencies
+        run: conan install . --profile:all="${CONAN_PROFILE}" --lockfile=conan.lock --build=missing
+      - name: Check dependencies and known vulnerabilities
+        run: ./scripts/check-dependencies.sh
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: cpp
+          build-mode: manual
+      - name: Configure for CodeQL and dependency integration tests
+        run: cmake --preset conan-release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -DJAZEBEH_ENABLE_DEPENDENCY_TESTS=ON
+      - name: Build for CodeQL
+        run: cmake --build --preset conan-release --parallel
+      - name: Run integration tests against the local data services
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+          docker compose -f deploy/compose/development.yml up --wait postgres kafka redis mock-candoo otel-collector
+          ctest --preset conan-release --output-on-failure -R '^(database[.](workflows|pool)|api[.]acceptance)$'
+      - name: Smoke-test the packaged runtime and all seven Compose roles
+        run: |
+          ./scripts/dev/up.sh
+          python3 scripts/dev/smoke.py
+      - name: Analyze C++
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
