@@ -83,6 +83,7 @@ max_batch_size = 100
 status_batch_size = 100
 batch_flush_ms = 5
 first_status_poll_minutes = 15
+status_poll_interval_seconds = 60
 verification_minutes = 60
 connect_timeout_ms = 3000
 request_timeout_ms = 10000
@@ -113,6 +114,8 @@ hot_message_months = 1
 archive_enabled = false
 archive_safety_days = 14
 keep_reporting_rollups = true
+# Off-server object-storage mount. Pruning is rejected when this is unavailable.
+archive_root = "/var/lib/jazebeh/archive"
 # No partition may be dropped while archive_enabled=false or before verification.
 
 [observability]
