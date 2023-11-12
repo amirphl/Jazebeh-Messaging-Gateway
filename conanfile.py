@@ -21,6 +21,7 @@ class JazebehGatewayConan(ConanFile):
     def requirements(self):
         self.requires("drogon/1.9.14")
         self.requires("libpq/16.15")
+        self.requires("libcurl/8.23.0")
         self.requires("librdkafka/2.11.1")
         self.requires("nlohmann_json/3.11.3")
         self.requires("opentelemetry-cpp/1.22.0")
