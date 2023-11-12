@@ -17,6 +17,7 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 find_package(Drogon CONFIG REQUIRED)
+find_package(CURL REQUIRED)
 find_package(PostgreSQL CONFIG REQUIRED)
 find_package(RdKafka CONFIG REQUIRED)
 find_package(opentelemetry-cpp CONFIG REQUIRED)
@@ -39,21 +40,33 @@ jazebeh_set_project_warnings(jazebeh_project_options)
 add_library(
     jazebeh_core
     STATIC
+        src/adapters/candoo_adapter.cpp
         src/adapters/dependency_checks.cpp
+        src/adapters/filesystem_archive.cpp
+        src/adapters/kafka.cpp
         src/adapters/postgresql.cpp
         src/adapters/pricing_policy.cpp
         src/adapters/redis_rate_limiter.cpp
         src/application/config.cpp
         src/application/finance_service.cpp
         src/application/health_service.cpp
+        src/application/housekeeping_service.cpp
         src/application/identity_service.cpp
+        src/application/inbox_service.cpp
         src/application/logger.cpp
         src/application/message_service.cpp
+        src/application/outbox_service.cpp
+        src/application/reporting_service.cpp
+        src/application/retry_policy.cpp
         src/application/runtime.cpp
         src/application/sample_service.cpp
         src/application/service_error.cpp
+        src/application/status_service.cpp
+        src/application/submission_service.cpp
         src/application/telemetry.cpp
         src/application/worker_loop.cpp
+        src/application/worker_repository.cpp
+        src/application/worker_service.cpp
         src/domain/context.cpp
         src/domain/crypto.cpp
         src/domain/message.cpp
@@ -73,6 +86,7 @@ target_link_libraries(
     PUBLIC
         jazebeh_project_options
         Drogon::Drogon
+        CURL::libcurl
         PostgreSQL::PostgreSQL
         RdKafka::rdkafka++
         opentelemetry-cpp::opentelemetry-cpp
@@ -97,6 +111,7 @@ if(BUILD_TESTING)
         tests/unit/message_test.cpp
         tests/unit/money_test.cpp
         tests/unit/postgresql_sql_test.cpp
+        tests/unit/retry_policy_test.cpp
         tests/unit/runtime_test.cpp
         tests/unit/version_test.cpp
     )
@@ -148,7 +163,16 @@ if(BUILD_TESTING)
                 ${CMAKE_CURRENT_SOURCE_DIR}/config/app.development.toml
                 ${CMAKE_CURRENT_SOURCE_DIR}/migrations
         )
-        set_tests_properties(database.workflows api.acceptance PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE)
+        add_test(
+            NAME worker.lifecycle
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/worker_lifecycle.py
+                $<TARGET_FILE:jazebeh-gateway>
+                ${CMAKE_CURRENT_SOURCE_DIR}/config/app.development.toml
+                ${CMAKE_CURRENT_SOURCE_DIR}/migrations
+                ${CMAKE_CURRENT_SOURCE_DIR}/deploy/mock-candoo/server.py
+        )
+        set_tests_properties(database.workflows api.acceptance worker.lifecycle
+            PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
     endif()
     add_test(
         NAME mock.candoo
