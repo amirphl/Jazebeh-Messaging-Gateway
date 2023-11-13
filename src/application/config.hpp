@@ -120,6 +120,7 @@ struct Candoo {
     std::int64_t status_batch_size{100};
     std::int64_t batch_flush_ms{5};
     std::int64_t first_status_poll_minutes{15};
+    std::int64_t status_poll_interval_seconds{60};
     std::int64_t verification_minutes{60};
     std::int64_t connect_timeout_ms{3000};
     std::int64_t request_timeout_ms{10000};
@@ -152,6 +153,7 @@ struct Retention {
     bool archive_enabled{false};
     std::int64_t archive_safety_days{14};
     bool keep_reporting_rollups{true};
+    std::filesystem::path archive_root{"uploads/archive"};
 };
 
 struct Observability {
