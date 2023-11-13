@@ -353,6 +353,8 @@ Config load(const std::filesystem::path& path, const EnvironmentOverrides& overr
     read_integer(candoo, "status_batch_size", config.candoo.status_batch_size);
     read_integer(candoo, "batch_flush_ms", config.candoo.batch_flush_ms);
     read_integer(candoo, "first_status_poll_minutes", config.candoo.first_status_poll_minutes);
+    read_integer(candoo, "status_poll_interval_seconds",
+                 config.candoo.status_poll_interval_seconds);
     read_integer(candoo, "verification_minutes", config.candoo.verification_minutes);
     read_integer(candoo, "connect_timeout_ms", config.candoo.connect_timeout_ms);
     read_integer(candoo, "request_timeout_ms", config.candoo.request_timeout_ms);
@@ -382,6 +384,7 @@ Config load(const std::filesystem::path& path, const EnvironmentOverrides& overr
     read_bool(retention, "archive_enabled", config.retention.archive_enabled);
     read_integer(retention, "archive_safety_days", config.retention.archive_safety_days);
     read_bool(retention, "keep_reporting_rollups", config.retention.keep_reporting_rollups);
+    read_path(retention, "archive_root", config.retention.archive_root);
 
     const auto& observability = section(root, "observability");
     read_bool(observability, "enabled", config.observability.enabled);
@@ -471,6 +474,8 @@ void validate(const Config& config) {
             "candoo.status_batch_size must be between 1 and 100");
     require(config.candoo.verification_minutes >= 15 && config.candoo.verification_minutes <= 120,
             "candoo.verification_minutes must be between 15 and 120");
+    validate_positive(config.candoo.status_poll_interval_seconds,
+                      "candoo.status_poll_interval_seconds");
     require(config.candoo.first_status_poll_minutes > 0 &&
                 config.candoo.first_status_poll_minutes <= config.candoo.verification_minutes,
             "candoo.first_status_poll_minutes must be positive and no greater than "
@@ -486,7 +491,8 @@ void validate(const Config& config) {
                 config.messaging.max_public_batch_size <= 1000,
             "messaging.max_public_batch_size must be between 1 and 1000");
     require(config.finance.currency == "TOMAN", "finance.currency must be TOMAN");
-    validate_positive(config.finance.refund_min_age_hours, "finance.refund_min_age_hours");
+    require(config.finance.refund_min_age_hours >= 0,
+            "finance.refund_min_age_hours cannot be negative");
     require(config.reporting.default_page_size > 0 &&
                 config.reporting.default_page_size <= config.reporting.max_page_size &&
                 config.reporting.max_page_size <= 1000,
@@ -494,6 +500,7 @@ void validate(const Config& config) {
     validate_positive(config.reporting.max_report_range_days, "reporting.max_report_range_days");
     validate_positive(config.retention.hot_message_months, "retention.hot_message_months");
     validate_positive(config.retention.archive_safety_days, "retention.archive_safety_days");
+    require(!config.retention.archive_root.empty(), "retention.archive_root is required");
     validate_url(config.observability.otlp_endpoint, "observability.otlp_endpoint", false);
     require(config.observability.trace_sample_ratio >= 0.0 &&
                 config.observability.trace_sample_ratio <= 1.0,
@@ -518,6 +525,10 @@ void validate(const Config& config) {
     }
 
     if (config.app.environment == Environment::production) {
+        if (config.retention.archive_enabled) {
+            require(config.retention.archive_root.is_absolute(),
+                    "retention.archive_root must be an absolute off-server mount in production");
+        }
         validate_url(config.app.public_base_url, "app.public_base_url", true);
         require(config.database.sslmode == "verify-full",
                 "database.sslmode must be verify-full in production");
