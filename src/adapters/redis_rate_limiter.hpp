@@ -30,6 +30,7 @@ class RedisRateLimiter {
                                                   int ip_burst);
     [[nodiscard]] RateLimitResult consume_provider(const OperationContext& context,
                                                    int message_count);
+    [[nodiscard]] RateLimitResult consume_provider_request(const OperationContext& context);
 
    private:
     struct Bucket {
