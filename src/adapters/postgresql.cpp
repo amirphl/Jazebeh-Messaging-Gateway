@@ -164,6 +164,15 @@ SqlTransaction::~SqlTransaction() { rollback(); }
 SqlTransaction::SqlTransaction(SqlTransaction&& other) noexcept
     : transaction_{std::move(other.transaction_)}, telemetry_{other.telemetry_} {}
 
+SqlTransaction& SqlTransaction::operator=(SqlTransaction&& other) noexcept {
+    if (this != &other) {
+        rollback();
+        transaction_ = std::move(other.transaction_);
+        telemetry_ = other.telemetry_;
+    }
+    return *this;
+}
+
 void SqlTransaction::commit(const OperationContext& context) {
     context.throw_if_cancelled();
     if (!transaction_) {
