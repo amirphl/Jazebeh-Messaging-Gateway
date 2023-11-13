@@ -78,6 +78,7 @@ nlohmann::json FinanceService::ledger(const OperationContext& context, const std
             throw ServiceError{400, "invalid_cursor", "ledger cursor is invalid"};
         }
     }
+    const auto cursor_id = after_id.empty() ? generate_uuid() : after_id;
     const auto result = database_.execute(
         context,
         "SELECT e.id, e.journal_id, j.operation, j.reference, j.created_at::text, "
