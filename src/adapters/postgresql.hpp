@@ -49,7 +49,7 @@ class SqlTransaction {
                             Telemetry* telemetry);
     ~SqlTransaction();
     SqlTransaction(SqlTransaction&&) noexcept;
-    SqlTransaction& operator=(SqlTransaction&&) = delete;
+    SqlTransaction& operator=(SqlTransaction&& other) noexcept;
     SqlTransaction(const SqlTransaction&) = delete;
     SqlTransaction& operator=(const SqlTransaction&) = delete;
 
