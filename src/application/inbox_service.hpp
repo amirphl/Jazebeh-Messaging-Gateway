@@ -1,0 +1,18 @@
+#pragma once
+
+#include "adapters/kafka.hpp"
+#include "adapters/postgresql.hpp"
+
+namespace jazebeh {
+
+class InboxService {
+   public:
+    InboxService(const Database& database, KafkaConsumer& consumer);
+    int consume_once(const OperationContext& context);
+
+   private:
+    const Database& database_;
+    KafkaConsumer& consumer_;
+};
+
+}  // namespace jazebeh
