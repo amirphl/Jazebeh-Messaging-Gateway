@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <thread>
 
 #include "application/logger.hpp"
@@ -12,7 +13,7 @@ class WorkerLoop {
    public:
     WorkerLoop(Role role, const Logger& logger, Telemetry& telemetry);
     ~WorkerLoop();
-    void start(StopToken stop_token);
+    void start(StopToken stop_token, std::function<void(JobContext&)> handler = {});
     void close() noexcept;
 
    private:
