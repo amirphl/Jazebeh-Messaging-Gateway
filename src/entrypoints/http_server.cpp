@@ -99,12 +99,28 @@ int integer_query(const drogon::HttpRequestPtr& request, const std::string& name
     }
 }
 
+nlohmann::json report_filters(const drogon::HttpRequestPtr& request) {
+    nlohmann::json filters;
+    for (const auto name : {"from", "to", "provider_id", "message_type", "sender_id", "status",
+                            "client_reference", "cursor", "granularity", "from_number"}) {
+        filters[name] = request->getParameter(name);
+    }
+    filters["limit"] = integer_query(request, "limit", 100);
+    const auto include_body = request->getParameter("include_body");
+    if (!include_body.empty() && include_body != "true" && include_body != "false") {
+        throw ServiceError{400, "invalid_query_parameter", "include_body must be true or false"};
+    }
+    filters["include_body"] = include_body == "true";
+    return filters;
+}
+
 }  // namespace
 
 HttpServer::HttpServer(config::Http config, Runtime& runtime, HealthService& health,
                        const Logger& logger, Telemetry& telemetry, IdentityService& identity,
                        FinanceService& finance, MessageService& messages,
-                       RedisRateLimiter& rate_limiter, const bool customer_api_enabled)
+                       ReportingService& reporting, RedisRateLimiter& rate_limiter,
+                       const bool customer_api_enabled)
     : config_{std::move(config)},
       runtime_{runtime},
       health_{health},
@@ -113,6 +129,7 @@ HttpServer::HttpServer(config::Http config, Runtime& runtime, HealthService& hea
       identity_{identity},
       finance_{finance},
       messages_{messages},
+      reporting_{reporting},
       rate_limiter_{rate_limiter},
       customer_api_enabled_{customer_api_enabled},
       sample_service_{health, logger, telemetry} {}
@@ -447,6 +464,27 @@ void HttpServer::register_customer_handlers() {
                              .body = finance_.ledger(context, *context.tenant_id(),
                                                      request->getParameter("cursor"),
                                                      integer_query(request, "limit", 100))};
+        });
+    register_protected(
+        "/v1/reports/messages", drogon::Get, "reports:read",
+        [this](const OperationContext& context, const drogon::HttpRequestPtr& request) {
+            return ApiResult{.status = drogon::k200OK,
+                             .body = reporting_.messages(context, *context.tenant_id(),
+                                                         report_filters(request))};
+        });
+    register_protected(
+        "/v1/reports/summary", drogon::Get, "reports:read",
+        [this](const OperationContext& context, const drogon::HttpRequestPtr& request) {
+            return ApiResult{.status = drogon::k200OK,
+                             .body = reporting_.summary(context, *context.tenant_id(),
+                                                        report_filters(request))};
+        });
+    register_protected(
+        "/v1/inbound-messages", drogon::Get, "inbound:read",
+        [this](const OperationContext& context, const drogon::HttpRequestPtr& request) {
+            return ApiResult{.status = drogon::k200OK,
+                             .body = reporting_.inbound(context, *context.tenant_id(),
+                                                        report_filters(request))};
         });
 }
 
