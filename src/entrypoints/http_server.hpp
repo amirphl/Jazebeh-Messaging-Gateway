@@ -10,6 +10,7 @@
 #include "application/health_service.hpp"
 #include "application/identity_service.hpp"
 #include "application/message_service.hpp"
+#include "application/reporting_service.hpp"
 #include "application/runtime.hpp"
 #include "application/sample_service.hpp"
 
@@ -19,7 +20,8 @@ class HttpServer {
    public:
     HttpServer(config::Http config, Runtime& runtime, HealthService& health, const Logger& logger,
                Telemetry& telemetry, IdentityService& identity, FinanceService& finance,
-               MessageService& messages, RedisRateLimiter& rate_limiter, bool customer_api_enabled);
+               MessageService& messages, ReportingService& reporting,
+               RedisRateLimiter& rate_limiter, bool customer_api_enabled);
 
     void run();
     void stop();
@@ -58,6 +60,7 @@ class HttpServer {
     IdentityService& identity_;
     FinanceService& finance_;
     MessageService& messages_;
+    ReportingService& reporting_;
     RedisRateLimiter& rate_limiter_;
     bool customer_api_enabled_;
     SampleService sample_service_;
