@@ -1,0 +1,154 @@
+#include "application/worker_service.hpp"
+
+#include <chrono>
+#include <optional>
+#include <sstream>
+#include <vector>
+
+#include "application/logger.hpp"
+#include "application/worker_repository.hpp"
+#include "domain/crypto.hpp"
+
+namespace jazebeh {
+namespace {
+
+bool cron_field_matches(const std::string& field, const unsigned int value) {
+    return field == "*" || (!field.empty() && field.find_first_not_of("0123456789") ==
+                                                    std::string::npos &&
+                            static_cast<unsigned int>(std::stoul(field)) == value);
+}
+
+bool refund_due(const config::Finance& config,
+                const std::optional<std::chrono::system_clock::time_point>& last_run) {
+    std::stringstream schedule{config.refund_schedule};
+    std::vector<std::string> fields;
+    std::string field;
+    while (schedule >> field) {
+        fields.push_back(field);
+    }
+    if (fields.size() != 5 || fields[2] != "*" || fields[3] != "*" || fields[4] != "*") {
+        throw std::invalid_argument{"refund_schedule must contain minute, hour, and three wildcards"};
+    }
+    const auto now = std::chrono::system_clock::now();
+    const auto current_minute = std::chrono::floor<std::chrono::minutes>(now);
+    if (last_run && std::chrono::floor<std::chrono::minutes>(*last_run) == current_minute) {
+        return false;
+    }
+    const auto zone = std::chrono::locate_zone(config.refund_timezone);
+    const std::chrono::zoned_time zoned{zone, now};
+    const auto local = zoned.get_local_time();
+    const auto days = std::chrono::floor<std::chrono::days>(local);
+    const std::chrono::year_month_day date{days};
+    const auto time = std::chrono::hh_mm_ss{local - days};
+    return cron_field_matches(fields[0], static_cast<unsigned int>(time.minutes().count())) &&
+           cron_field_matches(fields[1], static_cast<unsigned int>(time.hours().count())) &&
+           cron_field_matches(fields[2], static_cast<unsigned int>(date.day())) &&
+           cron_field_matches(fields[3], static_cast<unsigned int>(date.month())) &&
+           cron_field_matches(fields[4], std::chrono::weekday{days}.c_encoding());
+}
+
+}  // namespace
+
+struct WorkerService::Impl {
+    Impl(const Role worker_role, const config::Config& worker_config, const Database& db,
+         FinanceService& finance_service, RedisRateLimiter& limiter)
+        : role{worker_role},
+          config{worker_config},
+          database{db},
+          finance{finance_service},
+          rate_limiter{limiter},
+          owner{host_name() + "-" + generate_id()} {
+        if (config.candoo.enabled &&
+            (role == Role::submit_worker || role == Role::status_worker ||
+             role == Role::inbound_sync_worker)) {
+            candoo = std::make_unique<CandooAdapter>(config.candoo, rate_limiter);
+        }
+        if (role == Role::outbox_relay) {
+            producer = std::make_unique<KafkaProducer>(config.kafka);
+            outbox = std::make_unique<OutboxService>(database, *producer);
+        }
+        if (role == Role::submit_worker) {
+            consumer = std::make_unique<KafkaConsumer>(config.kafka, "submit-worker",
+                                                       std::vector<std::string>{"jazebeh.message.submit"});
+            inbox = std::make_unique<InboxService>(database, *consumer);
+            submission = std::make_unique<SubmissionService>(database, finance, candoo.get(),
+                                                              config.candoo);
+        }
+        if (role == Role::status_worker) {
+            status = std::make_unique<StatusService>(database, finance, candoo.get(), config.candoo);
+        }
+        if (role == Role::submit_worker || role == Role::status_worker ||
+            role == Role::inbound_sync_worker || role == Role::refund_worker) {
+            housekeeping = std::make_unique<HousekeepingService>(
+                database, finance, candoo.get(), config.finance, config.app.timezone);
+        }
+    }
+
+    Role role;
+    config::Config config;
+    const Database& database;
+    FinanceService& finance;
+    RedisRateLimiter& rate_limiter;
+    std::string owner;
+    std::unique_ptr<KafkaProducer> producer;
+    std::unique_ptr<KafkaConsumer> consumer;
+    std::unique_ptr<CandooAdapter> candoo;
+    std::unique_ptr<OutboxService> outbox;
+    std::unique_ptr<InboxService> inbox;
+    std::unique_ptr<SubmissionService> submission;
+    std::unique_ptr<StatusService> status;
+    std::unique_ptr<HousekeepingService> housekeeping;
+    std::chrono::steady_clock::time_point last_recovery{};
+    std::chrono::steady_clock::time_point last_inbound{};
+    std::optional<std::chrono::system_clock::time_point> last_refund;
+};
+
+WorkerService::WorkerService(const Role role, const config::Config& config,
+                             const Database& database, FinanceService& finance,
+                             RedisRateLimiter& rate_limiter)
+    : impl_{std::make_unique<Impl>(role, config, database, finance, rate_limiter)} {}
+WorkerService::~WorkerService() = default;
+
+void WorkerService::run_once(JobContext& context) {
+    const auto now = std::chrono::steady_clock::now();
+    if (impl_->outbox) {
+        impl_->outbox->relay_once(context.operation(), impl_->owner);
+    }
+    if (impl_->inbox) {
+        impl_->inbox->consume_once(context.operation());
+    }
+    if (impl_->submission) {
+        impl_->submission->submit_once(context.operation(), impl_->owner);
+    }
+    if (impl_->status) {
+        impl_->status->poll_once(context.operation(), impl_->owner);
+    }
+    if (impl_->housekeeping &&
+        (impl_->role == Role::submit_worker || impl_->role == Role::status_worker) &&
+        now - impl_->last_recovery >= std::chrono::seconds{30}) {
+        impl_->housekeeping->recover_once(context.operation(), impl_->owner);
+        impl_->last_recovery = now;
+    }
+    if (impl_->housekeeping && impl_->role == Role::inbound_sync_worker &&
+        now - impl_->last_inbound >= std::chrono::seconds{60}) {
+        impl_->housekeeping->inbound_once(context.operation(), impl_->owner);
+        impl_->last_inbound = now;
+    }
+    if (impl_->housekeeping && impl_->role == Role::refund_worker &&
+        refund_due(impl_->config.finance, impl_->last_refund)) {
+        impl_->housekeeping->refund_once(context.operation(), impl_->owner);
+        impl_->last_refund = std::chrono::system_clock::now();
+    }
+}
+
+void WorkerService::close(const OperationContext& context) {
+    if (impl_->consumer) {
+        impl_->consumer->close();
+    }
+    if (impl_->role == Role::refund_worker || impl_->role == Role::inbound_sync_worker) {
+        release_singleton(impl_->database, context, std::string{role_name(impl_->role)},
+                          impl_->owner);
+    }
+}
+
+}  // namespace jazebeh
