@@ -1,3 +1,4 @@
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -8,6 +9,7 @@
 #include <string_view>
 
 #include "adapters/dependency_checks.hpp"
+#include "ports/message_archive.hpp"
 #include "adapters/postgresql.hpp"
 #include "adapters/redis_rate_limiter.hpp"
 #include "application/config.hpp"
@@ -19,6 +21,7 @@
 #include "application/runtime.hpp"
 #include "application/telemetry.hpp"
 #include "application/worker_loop.hpp"
+#include "application/worker_service.hpp"
 #include "domain/role.hpp"
 #include "entrypoints/http_server.hpp"
 #include "entrypoints/signal_waiter.hpp"
@@ -122,6 +125,11 @@ Arguments parse_arguments(int argc, char* argv[], const config::EnvironmentOverr
 }
 
 int run(const Arguments& arguments, const config::EnvironmentOverrides& environment) {
+    trantor::Logger::setOutputFunction(
+        [](const char* message, const std::uint64_t length) {
+            std::fwrite(message, 1, static_cast<std::size_t>(length), stderr);
+        },
+        [] { std::fflush(stderr); });
     drogon::app().setLogLevel(trantor::Logger::kNumberOfLogLevels);
     // Driver diagnostics may contain SQL or connection details. Health transitions
     // are emitted separately by HealthService through the structured logger.
@@ -170,8 +178,26 @@ int run(const Arguments& arguments, const config::EnvironmentOverrides& environm
         IdentityService identity{database};
         DatabasePricingPolicy pricing;
         FinanceService finance{database, pricing};
+        ReportingService reporting{database, configuration.reporting};
+        FilesystemMessageArchive archive{database, configuration.retention};
+        RedisRateLimiter rate_limiter{configuration.redis, configuration.rate_limit,
+                                      configuration.candoo};
         nlohmann::json output;
-        if (arguments.command.starts_with("wallet-") || arguments.command.starts_with("pricing-") ||
+        if (arguments.command.starts_with("archive-")) {
+            output = archive.execute_admin(context, arguments.command, input,
+                                           arguments.operator_name, arguments.reason);
+        } else if (arguments.command == "reporting-refresh") {
+            reporting.refresh_rollups(context, arguments.operator_name, arguments.reason);
+            output = nlohmann::json{{"status", "refreshed"}};
+        } else if (arguments.command == "provider-balance") {
+            validate_admin_identity(arguments.operator_name, arguments.reason);
+            if (!configuration.candoo.enabled) {
+                throw std::invalid_argument{"Candoo must be enabled for provider-balance"};
+            }
+            CandooAdapter candoo{configuration.candoo, rate_limiter};
+            output = nlohmann::json{{"provider_id", "candoo"},
+                                    {"balance", candoo.balance(context)}};
+        } else if (arguments.command.starts_with("wallet-") || arguments.command.starts_with("pricing-") ||
             arguments.command.starts_with("finance-")) {
             output = finance.execute_admin(context, arguments.command, input,
                                            arguments.operator_name, arguments.reason);
@@ -202,15 +228,23 @@ int run(const Arguments& arguments, const config::EnvironmentOverrides& environm
     DatabasePricingPolicy pricing;
     FinanceService finance{database, pricing};
     MessageService messages{database, finance, configuration.messaging};
+    ReportingService reporting{database, configuration.reporting};
     RedisRateLimiter rate_limiter{configuration.redis, configuration.rate_limit,
                                   configuration.candoo};
-    WorkerLoop worker{arguments.role, logger, telemetry};
+    std::unique_ptr<WorkerService> worker_service;
     if (arguments.role != Role::api) {
-        worker.start(runtime.stop_token());
+        worker_service = std::make_unique<WorkerService>(arguments.role, configuration, database,
+                                                         finance, rate_limiter);
+    }
+    WorkerLoop worker{arguments.role, logger, telemetry};
+    if (worker_service) {
+        worker.start(runtime.stop_token(),
+                     [&worker_service](JobContext& job) { worker_service->run_once(job); });
     }
     HttpServer server{
         configuration.http, runtime, health,   logger,       telemetry,
-        identity,           finance, messages, rate_limiter, arguments.role == Role::api};
+        identity,           finance, messages, reporting,
+        rate_limiter,       arguments.role == Role::api};
     signals.start([&runtime, &server](const int) {
         runtime.request_stop();
         server.stop();
@@ -220,6 +254,14 @@ int run(const Arguments& arguments, const config::EnvironmentOverrides& environm
     server.run();
     runtime.request_stop();
     worker.close();
+    if (worker_service) {
+        try {
+            auto close_context = OperationContext::create(std::chrono::seconds{5});
+            worker_service->close(close_context);
+        } catch (const std::exception&) {
+            logger.info("worker lease release encountered an unavailable dependency");
+        }
+    }
     const auto drained =
         runtime.drain(std::chrono::milliseconds{configuration.http.shutdown_grace_ms});
     health.close();
