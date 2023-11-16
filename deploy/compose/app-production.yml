@@ -1,0 +1,85 @@
+name: jazebeh-app-production
+
+x-app: &app
+  image: ${JAZEBEH_IMAGE:?required immutable image reference}
+  restart: unless-stopped
+  env_file:
+    - ${JAZEBEH_ENV_FILE:?required}
+  volumes:
+    - ${JAZEBEH_SECRETS_DIR:?required}:/run/secrets:ro
+    - ../../config/app.example.toml:/etc/jazebeh/app.toml:ro
+    - ../../migrations:/etc/jazebeh/migrations:ro
+    - ../../openapi/openapi-v1.yaml:/etc/jazebeh/openapi-v1.yaml:ro
+    - ${JAZEBEH_ARCHIVE_DIR:?required}:/var/lib/jazebeh/archive
+  environment: &app-environment
+    JAZEBEH__CONFIG: /etc/jazebeh/app.toml
+    JAZEBEH__APP__ENVIRONMENT: production
+    JAZEBEH__DATABASE__PASSWORD_FILE: /run/secrets/postgres_password
+    JAZEBEH__DATABASE__ROOT_CA_FILE: /run/secrets/postgres_ca.crt
+    JAZEBEH__KAFKA__USERNAME_FILE: /run/secrets/kafka_username
+    JAZEBEH__KAFKA__PASSWORD_FILE: /run/secrets/kafka_password
+    JAZEBEH__KAFKA__CA_FILE: /run/secrets/kafka_ca.crt
+    JAZEBEH__REDIS__PASSWORD_FILE: /run/secrets/redis_password
+    JAZEBEH__REDIS__CA_FILE: /run/secrets/redis_ca.crt
+    JAZEBEH__CANDOO__API_KEY_FILE: /run/secrets/candoo_api_key
+    JAZEBEH__OBSERVABILITY__SENTRY_DSN_FILE: /run/secrets/sentry_dsn
+  healthcheck:
+    test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/health/live || exit 1"]
+    interval: 5s
+    timeout: 3s
+    retries: 12
+    start_period: 10s
+
+services:
+  blue-api:
+    <<: *app
+    environment:
+      <<: *app-environment
+      JAZEBEH__ROLE: api
+      JAZEBEH__HTTP__PORT: 8080
+    ports: ["127.0.0.1:18080:8080"]
+  green-api:
+    <<: *app
+    environment:
+      <<: *app-environment
+      JAZEBEH__ROLE: api
+      JAZEBEH__HTTP__PORT: 8080
+    ports: ["127.0.0.1:18081:8080"]
+  blue-workers:
+    <<: *app
+    environment:
+      <<: *app-environment
+      JAZEBEH__ROLE: submit-worker
+      JAZEBEH__HTTP__PORT: 8082
+    ports: ["127.0.0.1:18082:8082"]
+  green-workers:
+    <<: *app
+    environment:
+      <<: *app-environment
+      JAZEBEH__ROLE: submit-worker
+      JAZEBEH__HTTP__PORT: 8082
+    ports: ["127.0.0.1:18083:8082"]
+  outbox-relay:
+    <<: *app
+    environment:
+      <<: *app-environment
+      JAZEBEH__ROLE: outbox-relay
+      JAZEBEH__HTTP__PORT: 8081
+  status-worker:
+    <<: *app
+    environment:
+      <<: *app-environment
+      JAZEBEH__ROLE: status-worker
+      JAZEBEH__HTTP__PORT: 8083
+  inbound-sync-worker:
+    <<: *app
+    environment:
+      <<: *app-environment
+      JAZEBEH__ROLE: inbound-sync-worker
+      JAZEBEH__HTTP__PORT: 8084
+  refund-worker:
+    <<: *app
+    environment:
+      <<: *app-environment
+      JAZEBEH__ROLE: refund-worker
+      JAZEBEH__HTTP__PORT: 8085
