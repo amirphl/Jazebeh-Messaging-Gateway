@@ -4,8 +4,8 @@
 #include <drogon/drogon.h>
 
 #include <algorithm>
-#include <condition_variable>
 #include <cctype>
+#include <condition_variable>
 #include <map>
 #include <mutex>
 #include <set>
@@ -100,7 +100,9 @@ void validate_archive_date(const std::optional<std::string>& date) {
 
 struct CandooAdapter::Impl {
     Impl(config::Candoo candoo_config, RedisRateLimiter& limiter)
-        : config{std::move(candoo_config)}, rate_limiter{limiter}, circuit{5, std::chrono::seconds{30}} {
+        : config{std::move(candoo_config)},
+          rate_limiter{limiter},
+          circuit{5, std::chrono::seconds{30}} {
         static const auto global_result = curl_global_init(CURL_GLOBAL_DEFAULT);
         if (global_result != CURLE_OK) {
             throw std::runtime_error{"cannot initialize libcurl"};
@@ -149,7 +151,8 @@ struct CandooAdapter::Impl {
         if (rate_request) {
             const auto limit = rate_limiter.consume_provider_request(context);
             if (!limit.allowed) {
-                throw ServiceError{503, "provider_rate_limited", "Candoo request limit is exhausted"};
+                throw ServiceError{503, "provider_rate_limited",
+                                   "Candoo request limit is exhausted"};
             }
         }
         auto permit = acquire(context);
@@ -165,8 +168,8 @@ struct CandooAdapter::Impl {
             headers, &curl_slist_free_all};
         const auto url = config.base_url + path;
         std::string response_body;
-        const auto timeout_ms = std::min<std::int64_t>(context.remaining().count(),
-                                                       config.request_timeout_ms);
+        const auto timeout_ms =
+            std::min<std::int64_t>(context.remaining().count(), config.request_timeout_ms);
         curl_easy_setopt(client, CURLOPT_URL, url.c_str());
         curl_easy_setopt(client, CURLOPT_HTTPHEADER, headers);
         curl_easy_setopt(client, CURLOPT_WRITEFUNCTION, append_response);
@@ -190,9 +193,8 @@ struct CandooAdapter::Impl {
         const auto result = curl_easy_perform(client);
         if (result != CURLE_OK) {
             circuit.record_failure();
-            return HttpResult{.transport_ok = false,
-                              .status = 0,
-                              .body = curl_easy_strerror(result)};
+            return HttpResult{
+                .transport_ok = false, .status = 0, .body = curl_easy_strerror(result)};
         }
         long http_status = 0;
         curl_easy_getinfo(client, CURLINFO_RESPONSE_CODE, &http_status);
@@ -223,7 +225,8 @@ std::vector<ProviderSubmission> CandooAdapter::submit(
     const OperationContext& context, const std::vector<ProviderMessage>& messages) {
     if (messages.empty() || messages.size() > 100 ||
         messages.size() > static_cast<std::size_t>(impl_->config.max_batch_size)) {
-        throw ServiceError{422, "invalid_provider_batch", "Candoo batch must contain 1 to 100 messages"};
+        throw ServiceError{422, "invalid_provider_batch",
+                           "Candoo batch must contain 1 to 100 messages"};
     }
     const auto failure = [&](const ProviderOutcome outcome, const std::string& code,
                              const int http_status = 0) {
@@ -238,7 +241,8 @@ std::vector<ProviderSubmission> CandooAdapter::submit(
         }
         return result;
     };
-    const auto limit = impl_->rate_limiter.consume_provider(context, static_cast<int>(messages.size()));
+    const auto limit =
+        impl_->rate_limiter.consume_provider(context, static_cast<int>(messages.size()));
     if (!limit.allowed) {
         return failure(ProviderOutcome::retryable_failure, "provider_rate_limited");
     }
@@ -252,13 +256,14 @@ std::vector<ProviderSubmission> CandooAdapter::submit(
                            {"retryCount", message.provider_retry_count},
                            {"validityPeriod", message.validity_period_seconds}});
     }
-    const auto response = impl_->request(context, drogon::Post, "/api/v3.0.1/send", request.dump(), false);
+    const auto response =
+        impl_->request(context, drogon::Post, "/api/v3.0.1/send", request.dump(), false);
     if (!response.transport_ok) {
         return failure(ProviderOutcome::ambiguous, "response_lost");
     }
     if (response.status == 429 || response.status == 408 || response.status >= 500) {
-        return failure(ProviderOutcome::retryable_failure, "http_" + std::to_string(response.status),
-                       response.status);
+        return failure(ProviderOutcome::retryable_failure,
+                       "http_" + std::to_string(response.status), response.status);
     }
     if (response.status != 200) {
         const auto code = response.body.find("insufficient credit") != std::string::npos
@@ -325,8 +330,8 @@ std::vector<ProviderStatus> CandooAdapter::status_by_customer(
     }
     const auto path = std::string{"/api/v3.0.1/get-status-customer-id"} +
                       (archive_date ? "/" + *archive_date : "");
-    const auto response = impl_->request(context, drogon::Post, path,
-                                         nlohmann::json{customer_ids}.dump(), true);
+    const auto response =
+        impl_->request(context, drogon::Post, path, nlohmann::json{customer_ids}.dump(), true);
     if (!response.transport_ok) {
         throw ServiceError{503, "provider_transport_" + response.body,
                            "Candoo status transport failed"};
@@ -349,11 +354,10 @@ std::vector<ProviderStatus> CandooAdapter::status_by_message(
     if (message_ids.empty() || message_ids.size() > 100) {
         throw ServiceError{422, "invalid_status_batch", "status batch must contain 1 to 100 IDs"};
     }
-    const auto path = std::string{archive_date ? "/api/v3.0.1/get-status-archive/" +
-                                                    *archive_date
+    const auto path = std::string{archive_date ? "/api/v3.0.1/get-status-archive/" + *archive_date
                                                : "/api/v3.0.1/get-status"};
-    const auto response = impl_->request(context, drogon::Post, path,
-                                         nlohmann::json{message_ids}.dump(), true);
+    const auto response =
+        impl_->request(context, drogon::Post, path, nlohmann::json{message_ids}.dump(), true);
     if (!response.transport_ok) {
         throw ServiceError{503, "provider_transport_" + response.body,
                            "Candoo status transport failed"};
@@ -389,12 +393,12 @@ InboundPage CandooAdapter::inbound(const OperationContext& context, const int pa
             throw std::invalid_argument{"missing inbound messages"};
         }
         for (const auto& item : document["inboundMessages"]) {
-            result.items.push_back(InboundMessage{
-                .provider_message_id = integer_value(item, "messageId"),
-                .service_number = item.at("serviceNumber").get<std::string>(),
-                .from_number = item.at("mobileNumber").get<std::string>(),
-                .body = item.at("message").get<std::string>(),
-                .received_at = item.at("receivedDate").get<std::string>()});
+            result.items.push_back(
+                InboundMessage{.provider_message_id = integer_value(item, "messageId"),
+                               .service_number = item.at("serviceNumber").get<std::string>(),
+                               .from_number = item.at("mobileNumber").get<std::string>(),
+                               .body = item.at("message").get<std::string>(),
+                               .received_at = item.at("receivedDate").get<std::string>()});
         }
         return result;
     } catch (const std::exception&) {
