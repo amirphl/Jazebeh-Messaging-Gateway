@@ -67,8 +67,9 @@ void Logger::log(const spdlog::level::level_enum level, const OperationContext* 
         document["correlation_id"] = context->correlation_id();
         document["trace_id"] = context->trace().trace_id;
         document["span_id"] = context->trace().span_id;
-        if (context->tenant_id()) {
-            document["tenant_id"] = *context->tenant_id();
+        const auto& tenant_id = context->tenant_id();
+        if (tenant_id.has_value()) {
+            document["tenant_id"] = tenant_id.value();
         }
         for (const auto& [key, value] : context->metadata()) {
             document[key] = config::redact(value);
