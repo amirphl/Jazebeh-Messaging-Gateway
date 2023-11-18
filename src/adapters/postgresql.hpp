@@ -30,7 +30,7 @@ class DatabaseTiming {
     DatabaseTiming(Telemetry* telemetry, std::string_view operation)
         : telemetry_{telemetry}, operation_{operation} {}
     ~DatabaseTiming() {
-        if (telemetry_) {
+        if (telemetry_ != nullptr) {
             telemetry_->record_database(operation_, std::chrono::steady_clock::now() - start_,
                                         std::uncaught_exceptions() == exceptions_);
         }
