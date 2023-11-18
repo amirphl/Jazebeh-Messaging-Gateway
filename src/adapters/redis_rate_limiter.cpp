@@ -178,11 +178,10 @@ RateLimitResult RedisRateLimiter::consume_provider_request(const OperationContex
     if (provider_config_.max_requests_per_second == 0) {
         return RateLimitResult{.allowed = true, .remaining = 0, .retry_after_seconds = 0};
     }
-    return consume(context,
-                   {{.name = "candoo:requests",
-                     .rate = static_cast<int>(provider_config_.max_requests_per_second),
-                     .burst = static_cast<int>(provider_config_.max_requests_per_second),
-                     .cost = 1}});
+    return consume(context, {{.name = "candoo:requests",
+                              .rate = static_cast<int>(provider_config_.max_requests_per_second),
+                              .burst = static_cast<int>(provider_config_.max_requests_per_second),
+                              .cost = 1}});
 }
 
 }  // namespace jazebeh
