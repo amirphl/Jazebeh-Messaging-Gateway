@@ -8,6 +8,7 @@
 #include <chrono>
 #include <fstream>
 #include <map>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 
@@ -73,7 +74,12 @@ std::string read_file(const std::filesystem::path& path) {
     if (!input) {
         throw DatabaseError{"cannot read migration file"};
     }
-    return std::string{std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+    std::ostringstream contents;
+    contents << input.rdbuf();
+    if (input.bad()) {
+        throw DatabaseError{"cannot read migration file"};
+    }
+    return contents.str();
 }
 
 MigrationStatus parse_migration(const std::filesystem::path& path) {
