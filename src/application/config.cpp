@@ -6,6 +6,7 @@
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <string_view>
 #include <toml++/toml.hpp>
@@ -173,6 +174,64 @@ void apply_override(toml::table& root, const std::string& name, const std::strin
     }
 }
 
+void validate_known_keys(const toml::table& root) {
+    static const std::map<std::string_view, std::set<std::string_view>> allowed{
+        {"app", {"name", "environment", "public_base_url", "timezone", "log_level"}},
+        {"http",
+         {"bind_address", "port", "max_body_bytes", "request_timeout_ms", "shutdown_grace_ms",
+          "max_in_flight", "health_check_interval_ms", "trusted_proxies",
+          "default_ip_requests_per_second", "default_ip_burst", "openapi_path"}},
+        {"database",
+         {"host", "port", "database", "username", "password_file", "sslmode", "root_ca_file",
+          "client_cert_file", "client_key_file", "total_pool_budget", "deployment_slots",
+          "api_pool_size", "worker_pool_size", "connect_timeout_ms", "statement_timeout_ms",
+          "lock_timeout_ms", "migrations_path"}},
+        {"kafka",
+         {"brokers", "security_protocol", "sasl_mechanism", "username_file", "password_file",
+          "ca_file", "connect_timeout_ms", "consumer_group_prefix", "producer_enable_idempotence",
+          "producer_acks", "auto_create_topics"}},
+        {"redis",
+         {"host", "port", "username", "password_file", "tls", "ca_file", "client_cert_file",
+          "client_key_file", "pool_size", "command_timeout_ms", "maxmemory_policy"}},
+        {"rate_limit", {"fail_closed"}},
+        {"candoo",
+         {"enabled", "base_url", "api_key_file", "max_messages_per_second",
+          "max_requests_per_second", "max_in_flight_requests", "max_batch_size",
+          "status_batch_size", "batch_flush_ms", "first_status_poll_minutes",
+          "status_poll_interval_seconds", "verification_minutes", "connect_timeout_ms",
+          "request_timeout_ms", "max_http_retries", "retry_base_ms", "retry_max_ms",
+          "reconciliation_delay_ms", "reconciliation_max_age_hours"}},
+        {"messaging", {"max_public_batch_size"}},
+        {"finance", {"currency", "refund_min_age_hours", "refund_schedule", "refund_timezone"}},
+        {"reporting", {"default_page_size", "max_page_size", "max_report_range_days"}},
+        {"retention",
+         {"hot_message_months", "archive_enabled", "archive_safety_days", "keep_reporting_rollups",
+          "archive_root"}},
+        {"observability",
+         {"enabled", "otlp_endpoint", "sentry_dsn_file", "metrics_bind_address", "metrics_port",
+          "trace_sample_ratio", "export_timeout_ms"}},
+        {"admission",
+         {"max_pending_messages", "max_pending_age_seconds", "max_outbox_backlog",
+          "min_postgres_free_disk_gb", "max_db_pool_wait_ms"}},
+    };
+    for (const auto& [section_name, section_value] : root) {
+        const auto section = allowed.find(section_name.str());
+        if (section == allowed.end()) {
+            throw Error{"unknown configuration section '" + std::string{section_name.str()} + "'"};
+        }
+        if (!section_value.is_table()) {
+            continue;
+        }
+        for (const auto& [key, value] : *section_value.as_table()) {
+            static_cast<void>(value);
+            if (!section->second.contains(key.str())) {
+                throw Error{"unknown configuration key '" + std::string{section_name.str()} + "." +
+                            std::string{key.str()} + "'"};
+            }
+        }
+    }
+}
+
 const toml::table& section(const toml::table& root, const std::string_view name) {
     const auto node = root[name];
     if (!node) {
@@ -193,7 +252,9 @@ Secret load_secret(const std::filesystem::path& path) {
     if (!stream) {
         throw Error{"cannot read secret file '" + path.string() + "'"};
     }
-    std::string value{std::istreambuf_iterator<char>{stream}, std::istreambuf_iterator<char>{}};
+    std::ostringstream contents;
+    contents << stream.rdbuf();
+    std::string value = contents.str();
     if (value.size() > 4096) {
         throw Error{"secret file '" + path.string() + "' exceeds 4096 bytes"};
     }
@@ -264,6 +325,7 @@ Config load(const std::filesystem::path& path, const EnvironmentOverrides& overr
             apply_override(root, name, value);
         }
     }
+    validate_known_keys(root);
 
     Config config;
     const auto& app = section(root, "app");
@@ -437,6 +499,10 @@ void validate(const Config& config) {
     require(!config.database.host.empty() && !config.database.database.empty() &&
                 !config.database.username.empty(),
             "database host, database and username are required");
+    require(config.database.sslmode == "disable" || config.database.sslmode == "allow" ||
+                config.database.sslmode == "prefer" || config.database.sslmode == "require" ||
+                config.database.sslmode == "verify-ca" || config.database.sslmode == "verify-full",
+            "database.sslmode must be disable, allow, prefer, require, verify-ca or verify-full");
     validate_positive(config.database.api_pool_size, "database.api_pool_size");
     validate_positive(config.database.worker_pool_size, "database.worker_pool_size");
     validate_positive(config.database.connect_timeout_ms, "database.connect_timeout_ms");
@@ -516,12 +582,12 @@ void validate(const Config& config) {
                       "admission.min_postgres_free_disk_gb");
     validate_positive(config.admission.max_db_pool_wait_ms, "admission.max_db_pool_wait_ms");
 
+    validate_url(config.candoo.base_url, "candoo.base_url", false);
     if (config.candoo.enabled) {
         require(config.candoo.api_key.configured(),
                 "candoo.api_key_file is required when Candoo is enabled");
         require(config.candoo.max_messages_per_second > 0,
                 "candoo.max_messages_per_second must be configured before Candoo is enabled");
-        validate_url(config.candoo.base_url, "candoo.base_url", false);
     }
 
     if (config.app.environment == Environment::production) {
