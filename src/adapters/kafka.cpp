@@ -112,9 +112,9 @@ bool KafkaProducer::publish(const OperationContext& context, const std::string& 
         delete opaque;
         return false;
     }
-    const auto result = rd_kafka_produce(
-        kafka_topic, RD_KAFKA_PARTITION_UA, RD_KAFKA_MSG_F_COPY,
-        const_cast<char*>(payload.data()), payload.size(), key.data(), key.size(), opaque);
+    const auto result = rd_kafka_produce(kafka_topic, RD_KAFKA_PARTITION_UA, RD_KAFKA_MSG_F_COPY,
+                                         const_cast<char*>(payload.data()), payload.size(),
+                                         key.data(), key.size(), opaque);
     rd_kafka_topic_destroy(kafka_topic);
     if (result != 0) {
         delete opaque;
