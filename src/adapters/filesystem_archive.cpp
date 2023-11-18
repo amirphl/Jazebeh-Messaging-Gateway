@@ -1,5 +1,3 @@
-#include "ports/message_archive.hpp"
-
 #include <openssl/evp.h>
 
 #include <array>
@@ -10,6 +8,7 @@
 #include "application/service_error.hpp"
 #include "domain/crypto.hpp"
 #include "domain/money.hpp"
+#include "ports/message_archive.hpp"
 
 namespace jazebeh {
 namespace {
@@ -33,11 +32,10 @@ PartitionRange partition_range(const OperationContext& context, const Database& 
     if (month < 1 || month > 12) {
         throw ServiceError{400, "invalid_partition", "partition month is invalid"};
     }
-    const auto result = database.execute(
-        context,
-        "SELECT make_date(?, ?, 1)::text AS start, "
-        "(make_date(?, ?, 1) + interval '1 month')::text AS end",
-        year, month, year, month);
+    const auto result = database.execute(context,
+                                         "SELECT make_date(?, ?, 1)::text AS start, "
+                                         "(make_date(?, ?, 1) + interval '1 month')::text AS end",
+                                         year, month, year, month);
     return PartitionRange{.partition = partition,
                           .suffix = partition.substr(9),
                           .start = result[0]["start"].as<std::string>(),
@@ -61,8 +59,8 @@ std::string file_checksum(const std::filesystem::path& path) {
     while (input) {
         input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
         const auto count = input.gcount();
-        if (count > 0 && EVP_DigestUpdate(context.get(), buffer.data(),
-                                          static_cast<std::size_t>(count)) != 1) {
+        if (count > 0 &&
+            EVP_DigestUpdate(context.get(), buffer.data(), static_cast<std::size_t>(count)) != 1) {
             throw std::runtime_error{"cannot calculate checksum"};
         }
     }
@@ -76,17 +74,15 @@ std::string file_checksum(const std::filesystem::path& path) {
 
 std::int64_t table_count(const OperationContext& context, const Database& database,
                          const std::string& table, const PartitionRange& range) {
-    const auto time_column = table == "messaging.messages"
-                                 ? "accepted_at"
-                                 : table == "messaging.inbound_messages" ? "received_at"
-                                                                          : table == "provider.attempts"
-                                                                                ? "started_at"
-                                                                                : "observed_at";
-    const auto result = database.execute(
-        context,
-        "SELECT count(*) FROM " + table + " WHERE " + time_column +
-            " >= ?::timestamptz AND " + time_column + " < ?::timestamptz",
-        range.start, range.end);
+    const auto time_column = table == "messaging.messages"           ? "accepted_at"
+                             : table == "messaging.inbound_messages" ? "received_at"
+                             : table == "provider.attempts"          ? "started_at"
+                                                                     : "observed_at";
+    const auto result =
+        database.execute(context,
+                         "SELECT count(*) FROM " + table + " WHERE " + time_column +
+                             " >= ?::timestamptz AND " + time_column + " < ?::timestamptz",
+                         range.start, range.end);
     return result[0][0].as<std::int64_t>();
 }
 
@@ -98,15 +94,19 @@ void export_partition(const OperationContext& context, const Database& database,
     {
         std::ofstream output{temporary, std::ios::binary | std::ios::trunc};
         if (!output) {
-            throw ServiceError{503, "archive_write_failed", "archive temporary file cannot be written"};
+            throw ServiceError{503, "archive_write_failed",
+                               "archive temporary file cannot be written"};
         }
-        output << nlohmann::json{{"type", "catalog"}, {"partition", range.partition}}.dump() << '\n';
+        output << nlohmann::json{{"type", "catalog"}, {"partition", range.partition}}.dump()
+               << '\n';
         for (int offset = 0;; offset += 1000) {
             const auto rows = database.execute(
                 context,
-                "SELECT row_to_json(m)::text AS data, r.client_message_id FROM messaging.messages m "
+                "SELECT row_to_json(m)::text AS data, r.client_message_id FROM messaging.messages "
+                "m "
                 "JOIN messaging.message_registry r ON r.id = m.id WHERE m.accepted_at >= "
-                "?::timestamptz AND m.accepted_at < ?::timestamptz ORDER BY m.id LIMIT 1000 OFFSET " +
+                "?::timestamptz AND m.accepted_at < ?::timestamptz ORDER BY m.id LIMIT 1000 "
+                "OFFSET " +
                     std::to_string(offset),
                 range.start, range.end);
             for (const auto& row : rows) {
@@ -124,21 +124,22 @@ void export_partition(const OperationContext& context, const Database& database,
             std::pair{"status", "provider.status_observations"},
             std::pair{"inbound", "messaging.inbound_messages"}};
         for (const auto& [type, table] : tables) {
-            const auto time_column = table == "provider.attempts" ? "started_at" : table ==
-                    "provider.status_observations" ? "observed_at" : "received_at";
+            const auto time_column = table == "provider.attempts"              ? "started_at"
+                                     : table == "provider.status_observations" ? "observed_at"
+                                                                               : "received_at";
             for (int offset = 0;; offset += 1000) {
                 const auto rows = database.execute(
                     context,
-                    "SELECT row_to_json(m)::text AS data FROM " + std::string{table} + " m WHERE m." +
-                        std::string{time_column} + " >= ?::timestamptz AND m." +
+                    "SELECT row_to_json(m)::text AS data FROM " + std::string{table} +
+                        " m WHERE m." + std::string{time_column} + " >= ?::timestamptz AND m." +
                         std::string{time_column} +
                         " < ?::timestamptz ORDER BY m.id LIMIT 1000 OFFSET " +
                         std::to_string(offset),
                     range.start, range.end);
                 for (const auto& row : rows) {
                     output << nlohmann::json{{"type", type},
-                                             {"data", nlohmann::json::parse(
-                                                          row["data"].as<std::string>())}}
+                                             {"data",
+                                              nlohmann::json::parse(row["data"].as<std::string>())}}
                                   .dump()
                            << '\n';
                 }
@@ -177,17 +178,21 @@ void load_record(SqlTransaction& transaction, const OperationContext& context,
         transaction.execute(
             context,
             "INSERT INTO archive.messages(id, tenant_id, accepted_at, client_message_id, "
-            "client_reference, sender_id, recipient, body, message_type, status, verification_state, "
+            "client_reference, sender_id, recipient, body, message_type, status, "
+            "verification_state, "
             "financial_state, provider_id, provider_message_id, reserved_toman, charged_toman, "
-            "refunded_toman, delivered_at, partition_name) VALUES (?, ?, ?::timestamptz, ?, ?, ?, ?, "
+            "refunded_toman, delivered_at, partition_name) VALUES (?, ?, ?::timestamptz, ?, ?, ?, "
+            "?, "
             "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::timestamptz, ?)",
             data.at("id").get<std::string>(), data.at("tenant_id").get<std::string>(),
-            data.at("accepted_at").get<std::string>(), data.at("client_message_id").get<std::string>(),
+            data.at("accepted_at").get<std::string>(),
+            data.at("client_message_id").get<std::string>(),
             optional_text(data, "client_reference"), data.at("sender_id").get<std::string>(),
             data.at("recipient").get<std::string>(), data.at("body").get<std::string>(),
             data.at("message_type").get<std::string>(), data.at("status").get<std::string>(),
             data.at("verification_state").get<std::string>(),
-            data.at("financial_state").get<std::string>(), data.at("provider_id").get<std::string>(),
+            data.at("financial_state").get<std::string>(),
+            data.at("provider_id").get<std::string>(),
             optional_number<std::int64_t>(data, "provider_message_id"),
             data.at("reserved_toman").get<Toman>(), data.at("charged_toman").get<Toman>(),
             data.at("refunded_toman").get<Toman>(), optional_text(data, "delivered_at"), partition);
@@ -247,32 +252,35 @@ nlohmann::json FilesystemMessageArchive::execute_admin(const OperationContext& c
             "ORDER BY range_start");
         auto items = nlohmann::json::array();
         for (const auto& row : rows) {
-            items.push_back({{"partition_name", row["partition_name"].as<std::string>()},
-                             {"target_uri", row["target_uri"].as<std::string>()},
-                             {"checksum_sha256", row["checksum_sha256"].isNull()
-                                                     ? nlohmann::json{}
-                                                     : nlohmann::json{row["checksum_sha256"].as<std::string>()}},
-                             {"source_row_count", row["source_row_count"].as<std::int64_t>()},
-                             {"archive_row_count", row["archive_row_count"].as<std::int64_t>()},
-                             {"status", row["status"].as<std::string>()},
-                             {"verified_at", row["verified_at"].isNull()
-                                                ? nlohmann::json{}
-                                                : nlohmann::json{row["verified_at"].as<std::string>()}},
-                             {"pruned_at", row["pruned_at"].isNull()
-                                              ? nlohmann::json{}
-                                              : nlohmann::json{row["pruned_at"].as<std::string>()}}});
+            items.push_back(
+                {{"partition_name", row["partition_name"].as<std::string>()},
+                 {"target_uri", row["target_uri"].as<std::string>()},
+                 {"checksum_sha256",
+                  row["checksum_sha256"].isNull()
+                      ? nlohmann::json{}
+                      : nlohmann::json{row["checksum_sha256"].as<std::string>()}},
+                 {"source_row_count", row["source_row_count"].as<std::int64_t>()},
+                 {"archive_row_count", row["archive_row_count"].as<std::int64_t>()},
+                 {"status", row["status"].as<std::string>()},
+                 {"verified_at", row["verified_at"].isNull()
+                                     ? nlohmann::json{}
+                                     : nlohmann::json{row["verified_at"].as<std::string>()}},
+                 {"pruned_at", row["pruned_at"].isNull()
+                                   ? nlohmann::json{}
+                                   : nlohmann::json{row["pruned_at"].as<std::string>()}}});
         }
         return {{"items", std::move(items)}};
     }
     if (!config_.archive_enabled) {
-        throw ServiceError{409, "archive_disabled", "archive_enabled must be true for archive jobs"};
+        throw ServiceError{409, "archive_disabled",
+                           "archive_enabled must be true for archive jobs"};
     }
     const auto partition = input.value("partition_name", "");
     const auto range = partition_range(context, database_, partition);
     const auto file = config_.archive_root / (partition + ".jsonl");
     if (command == "archive-export") {
-        const auto exists = database_.execute(context, "SELECT to_regclass(?)",
-                                              "messaging." + partition);
+        const auto exists =
+            database_.execute(context, "SELECT to_regclass(?)", "messaging." + partition);
         if (exists[0][0].isNull()) {
             throw ServiceError{404, "partition_not_found", "hot partition does not exist"};
         }
@@ -283,42 +291,50 @@ nlohmann::json FilesystemMessageArchive::execute_admin(const OperationContext& c
                             table_count(context, database_, "messaging.inbound_messages", range);
         const auto checksum = file_checksum(file);
         auto transaction = database_.begin(context);
-        transaction.execute(context,
-                            "INSERT INTO archive.catalog(partition_name, range_start, range_end, "
-                            "target_uri, checksum_sha256, source_row_count, status) "
-                            "VALUES (?, ?::timestamptz, ?::timestamptz, ?, ?, ?, 'exported') "
-                            "ON CONFLICT (partition_name) DO UPDATE SET target_uri = EXCLUDED.target_uri, "
-                            "checksum_sha256 = EXCLUDED.checksum_sha256, source_row_count = "
-                            "EXCLUDED.source_row_count, archive_row_count = 0, status = 'exported', "
-                            "verified_at = NULL, pruned_at = NULL, last_error_code = NULL",
-                            partition, range.start, range.end, "file://" + file.string(), checksum,
-                            source);
+        transaction.execute(
+            context,
+            "INSERT INTO archive.catalog(partition_name, range_start, range_end, "
+            "target_uri, checksum_sha256, source_row_count, status) "
+            "VALUES (?, ?::timestamptz, ?::timestamptz, ?, ?, ?, 'exported') "
+            "ON CONFLICT (partition_name) DO UPDATE SET target_uri = EXCLUDED.target_uri, "
+            "checksum_sha256 = EXCLUDED.checksum_sha256, source_row_count = "
+            "EXCLUDED.source_row_count, archive_row_count = 0, status = 'exported', "
+            "verified_at = NULL, pruned_at = NULL, last_error_code = NULL",
+            partition, range.start, range.end, "file://" + file.string(), checksum, source);
         insert_audit(transaction, context, operator_name, reason, command, "archive_partition",
                      partition, std::nullopt, {{"source_row_count", source}});
         transaction.commit(context);
-        return {{"partition_name", partition}, {"status", "exported"},
-                {"source_row_count", source}, {"archive_row_count", 0},
+        return {{"partition_name", partition},
+                {"status", "exported"},
+                {"source_row_count", source},
+                {"archive_row_count", 0},
                 {"checksum_sha256", checksum}};
     }
     if (command == "archive-verify") {
-        const auto catalog = database_.execute(
-            context, "SELECT source_row_count, checksum_sha256 FROM archive.catalog "
-                     "WHERE partition_name = ? AND status IN ('exported', 'verified', 'archived') FOR UPDATE",
-            partition);
+        const auto catalog =
+            database_.execute(context,
+                              "SELECT source_row_count, checksum_sha256 FROM archive.catalog "
+                              "WHERE partition_name = ? AND status IN ('exported', 'verified', "
+                              "'archived') FOR UPDATE",
+                              partition);
         if (catalog.empty()) {
-            throw ServiceError{404, "archive_not_found", "exported archive catalog entry is required"};
+            throw ServiceError{404, "archive_not_found",
+                               "exported archive catalog entry is required"};
         }
         if (file_checksum(file) != catalog[0]["checksum_sha256"].as<std::string>()) {
-            throw ServiceError{409, "archive_checksum_mismatch", "archive checksum does not match catalog"};
+            throw ServiceError{409, "archive_checksum_mismatch",
+                               "archive checksum does not match catalog"};
         }
         auto transaction = database_.begin(context);
         for (const auto table : {"archive.messages", "archive.provider_attempts",
                                  "archive.status_observations", "archive.inbound_messages"}) {
-            transaction.execute(context, "DELETE FROM " + std::string{table} + " WHERE partition_name = ?",
+            transaction.execute(context,
+                                "DELETE FROM " + std::string{table} + " WHERE partition_name = ?",
                                 partition);
         }
-        transaction.execute(context, "UPDATE archive.catalog SET status = 'exporting' WHERE partition_name = ?",
-                            partition);
+        transaction.execute(
+            context, "UPDATE archive.catalog SET status = 'exporting' WHERE partition_name = ?",
+            partition);
         transaction.commit(context);
         std::ifstream input_stream{file, std::ios::binary};
         std::string line;
@@ -342,53 +358,61 @@ nlohmann::json FilesystemMessageArchive::execute_admin(const OperationContext& c
         const auto representative = transaction.execute(
             context, "SELECT count(*) FROM archive.messages WHERE partition_name = ?", partition);
         static_cast<void>(representative);
-        transaction.execute(context,
-                            "UPDATE archive.catalog SET archive_row_count = ?, status = 'archived', "
-                            "verified_at = clock_timestamp(), last_error_code = NULL "
-                            "WHERE partition_name = ?",
-                            loaded, partition);
+        transaction.execute(
+            context,
+            "UPDATE archive.catalog SET archive_row_count = ?, status = 'archived', "
+            "verified_at = clock_timestamp(), last_error_code = NULL "
+            "WHERE partition_name = ?",
+            loaded, partition);
         insert_audit(transaction, context, operator_name, reason, command, "archive_partition",
                      partition, std::nullopt, {{"archive_row_count", loaded}});
         transaction.commit(context);
         if (loaded != catalog[0]["source_row_count"].as<std::int64_t>()) {
-            throw ServiceError{409, "archive_count_mismatch", "archive row count does not match source"};
+            throw ServiceError{409, "archive_count_mismatch",
+                               "archive row count does not match source"};
         }
-        return {{"partition_name", partition}, {"status", "archived"},
+        return {{"partition_name", partition},
+                {"status", "archived"},
                 {"source_row_count", catalog[0]["source_row_count"].as<std::int64_t>()},
-                {"archive_row_count", loaded}, {"representative_queries", "passed"}};
+                {"archive_row_count", loaded},
+                {"representative_queries", "passed"}};
     }
     if (command == "archive-prune") {
         const auto catalog = database_.execute(
             context,
             "SELECT status, source_row_count, archive_row_count, checksum_sha256, "
-            "(range_end < clock_timestamp() - interval '" + std::to_string(config_.hot_message_months) +
-            " months' - interval '" + std::to_string(config_.archive_safety_days) +
-            " days') AS eligible FROM archive.catalog WHERE partition_name = ? FOR UPDATE",
+            "(range_end < clock_timestamp() - interval '" +
+                std::to_string(config_.hot_message_months) + " months' - interval '" +
+                std::to_string(config_.archive_safety_days) +
+                " days') AS eligible FROM archive.catalog WHERE partition_name = ? FOR UPDATE",
             partition);
-        const bool eligible = !catalog.empty() && catalog[0]["status"].as<std::string>() == "archived" &&
-                              catalog[0]["source_row_count"].as<std::int64_t>() ==
-                                  catalog[0]["archive_row_count"].as<std::int64_t>() &&
-                              !catalog[0]["checksum_sha256"].isNull() &&
-                              catalog[0]["eligible"].as<bool>();
+        const bool eligible =
+            !catalog.empty() && catalog[0]["status"].as<std::string>() == "archived" &&
+            catalog[0]["source_row_count"].as<std::int64_t>() ==
+                catalog[0]["archive_row_count"].as<std::int64_t>() &&
+            !catalog[0]["checksum_sha256"].isNull() && catalog[0]["eligible"].as<bool>();
         if (input.value("dry_run", false)) {
             return {{"partition_name", partition}, {"eligible", eligible}, {"dry_run", true}};
         }
         if (!eligible) {
-            throw ServiceError{409, "archive_not_prunable",
-                               "partition is not verified, retention-approved, and outside the safety window"};
+            throw ServiceError{
+                409, "archive_not_prunable",
+                "partition is not verified, retention-approved, and outside the safety window"};
         }
         if (!input.value("approve", false)) {
-            throw ServiceError{400, "confirmation_required", "partition pruning requires approve=true"};
+            throw ServiceError{400, "confirmation_required",
+                               "partition pruning requires approve=true"};
         }
         auto transaction = database_.begin(context);
         transaction.execute(context,
                             "UPDATE archive.catalog SET retention_approved_at = clock_timestamp(), "
                             "retention_approved_by = ? WHERE partition_name = ?",
                             operator_name, partition);
-        for (const auto& parent : {std::pair{"messaging.messages", "messaging." + partition},
-                                   std::pair{"provider.attempts", "provider.attempts_" + range.suffix},
-                                   std::pair{"provider.status_observations",
-                                             "provider.status_observations_" + range.suffix}}) {
+        for (const auto& parent :
+             {std::pair{"messaging.messages", "messaging." + partition},
+              std::pair{"provider.attempts", "provider.attempts_" + range.suffix},
+              std::pair{"provider.status_observations",
+                        "provider.status_observations_" + range.suffix}}) {
             transaction.execute(context, std::string{"ALTER TABLE "} + parent.first +
                                              " DETACH PARTITION " + parent.second);
             transaction.execute(context, "DROP TABLE " + parent.second);
@@ -404,7 +428,8 @@ nlohmann::json FilesystemMessageArchive::execute_admin(const OperationContext& c
         insert_audit(transaction, context, operator_name, reason, command, "archive_partition",
                      partition, std::nullopt, {{"retention_approved", true}});
         transaction.commit(context);
-        return {{"partition_name", partition}, {"status", "pruned"}, {"archive_copy_retained", true}};
+        return {
+            {"partition_name", partition}, {"status", "pruned"}, {"archive_copy_retained", true}};
     }
     throw ServiceError{400, "unknown_admin_command", "unsupported archive admin command"};
 }
