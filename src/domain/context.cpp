@@ -80,8 +80,9 @@ TraceContext TraceContext::from_traceparent(const std::string_view header) {
     const auto hex = [](const std::string_view value) {
         return value.find_first_not_of("0123456789abcdef") == std::string_view::npos;
     };
-    if (!hex(trace) || !hex(span) || !hex(flags) || trace.find_first_not_of('0') == trace.npos ||
-        span.find_first_not_of('0') == span.npos) {
+    if (!hex(trace) || !hex(span) || !hex(flags) ||
+        trace.find_first_not_of('0') == std::string_view::npos ||
+        span.find_first_not_of('0') == std::string_view::npos) {
         return generate();
     }
     return {std::string{trace}, std::string{span},
