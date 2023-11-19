@@ -25,8 +25,10 @@ void WorkerLoop::start(StopToken stop_token, std::function<void(JobContext&)> ha
                 telemetry_.record_job(role_name(role_), true);
             } catch (const drogon::orm::SqlError& error) {
                 job.operation().set_metadata("error_code", "SQLSTATE " + error.sqlState());
-                job.operation().set_metadata("database_error", config::redact(error.what()).substr(0, 500));
-                job.operation().set_metadata("database_query", config::redact(error.query()).substr(0, 500));
+                job.operation().set_metadata("database_error",
+                                             config::redact(error.what()).substr(0, 500));
+                job.operation().set_metadata("database_query",
+                                             config::redact(error.query()).substr(0, 500));
                 logger_.error(job.operation(), "worker iteration failed");
                 telemetry_.record_job(role_name(role_), false);
             } catch (const ServiceError& error) {
@@ -34,7 +36,8 @@ void WorkerLoop::start(StopToken stop_token, std::function<void(JobContext&)> ha
                 logger_.error(job.operation(), "worker iteration failed");
                 telemetry_.record_job(role_name(role_), false);
             } catch (const std::exception& error) {
-                job.operation().set_metadata("error_code", config::redact(error.what()).substr(0, 500));
+                job.operation().set_metadata("error_code",
+                                             config::redact(error.what()).substr(0, 500));
                 logger_.error(job.operation(), "worker iteration failed");
                 telemetry_.record_job(role_name(role_), false);
             } catch (const drogon::orm::DrogonDbException&) {
