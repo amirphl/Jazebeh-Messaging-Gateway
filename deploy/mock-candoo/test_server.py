@@ -38,6 +38,7 @@ class CandooMockTest(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as error:
             urllib.request.urlopen(request, timeout=2)
         self.assertEqual(error.exception.code, 401)
+        error.exception.close()
 
     def test_submission_is_deterministic_and_correlated(self):
         messages = [{"customerId": 101, "body": "not logged"}, {"customerId": 102, "body": "MOCK_REJECT"}]
