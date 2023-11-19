@@ -32,11 +32,12 @@ void update_attempt(SqlTransaction& transaction, const OperationContext& context
         }
         return "ambiguous";
     }();
-    transaction.execute(context,
-                        "UPDATE provider.attempts SET finished_at = clock_timestamp(), outcome = ?, "
-                        "http_status = ?, provider_code = ? WHERE message_id = ? AND attempt_number = ?",
-                        outcome, result.http_status, result.provider_code, claimed.provider.message_id,
-                        claimed.attempt_number);
+    transaction.execute(
+        context,
+        "UPDATE provider.attempts SET finished_at = clock_timestamp(), outcome = ?, "
+        "http_status = ?, provider_code = ? WHERE message_id = ? AND attempt_number = ?",
+        outcome, result.http_status, result.provider_code, claimed.provider.message_id,
+        claimed.attempt_number);
 }
 
 }  // namespace
@@ -54,37 +55,41 @@ int SubmissionService::submit_once(const OperationContext& context, const std::s
     if (provider_ == nullptr || config_.max_messages_per_second == 0) {
         return 0;
     }
-    const auto limit = std::min<std::int64_t>(config_.max_batch_size,
-                                              config_.max_messages_per_second);
+    const auto limit =
+        std::min<std::int64_t>(config_.max_batch_size, config_.max_messages_per_second);
     auto transaction = database_.begin(context);
     const auto rows = transaction.execute(
         context,
         std::string{"WITH candidates AS (SELECT id, accepted_at FROM messaging.messages "} +
-        "WHERE status = 'queued' AND next_attempt_at <= clock_timestamp() "
-        "AND (lease_expires_at IS NULL OR lease_expires_at < clock_timestamp()) "
-        "ORDER BY next_attempt_at, id FOR UPDATE SKIP LOCKED LIMIT " + std::to_string(limit) + ") "
-        "UPDATE messaging.messages m SET status = 'submitting', lease_owner = ?, "
-        "lease_expires_at = clock_timestamp() + interval '60 seconds', "
-        "submit_attempts = m.submit_attempts + 1 FROM candidates "
-        "WHERE m.id = candidates.id AND m.accepted_at = candidates.accepted_at "
-        "RETURNING m.id, m.tenant_id, integration.rfc3339(m.accepted_at) AS accepted_at, "
-        "m.provider_customer_id, (SELECT provider_number FROM identity.senders s "
-        "WHERE s.id = m.sender_id) AS sender_number, m.recipient, m.body, m.message_type, "
-        "m.provider_retry_count, m.validity_period_seconds, m.reserved_toman, m.submit_attempts",
+            "WHERE status = 'queued' AND next_attempt_at <= clock_timestamp() "
+            "AND (lease_expires_at IS NULL OR lease_expires_at < clock_timestamp()) "
+            "ORDER BY next_attempt_at, id FOR UPDATE SKIP LOCKED LIMIT " +
+            std::to_string(limit) +
+            ") "
+            "UPDATE messaging.messages m SET status = 'submitting', lease_owner = ?, "
+            "lease_expires_at = clock_timestamp() + interval '60 seconds', "
+            "submit_attempts = m.submit_attempts + 1 FROM candidates "
+            "WHERE m.id = candidates.id AND m.accepted_at = candidates.accepted_at "
+            "RETURNING m.id, m.tenant_id, integration.rfc3339(m.accepted_at) AS accepted_at, "
+            "m.provider_customer_id, (SELECT provider_number FROM identity.senders s "
+            "WHERE s.id = m.sender_id) AS sender_number, m.recipient, m.body, m.message_type, "
+            "m.provider_retry_count, m.validity_period_seconds, m.reserved_toman, "
+            "m.submit_attempts",
         owner);
     std::vector<ClaimedMessage> claimed;
     for (const auto& row : rows) {
         claimed.push_back(ClaimedMessage{
-            .provider = ProviderMessage{
-                .message_id = row["id"].as<std::string>(),
-                .accepted_at = row["accepted_at"].as<std::string>(),
-                .customer_id = row["provider_customer_id"].as<std::int64_t>(),
-                .sender_number = row["sender_number"].as<std::string>(),
-                .recipient = row["recipient"].as<std::string>(),
-                .body = row["body"].as<std::string>(),
-                .message_type = candoo_message_type(row["message_type"].as<std::string>()),
-                .provider_retry_count = row["provider_retry_count"].as<int>(),
-                .validity_period_seconds = row["validity_period_seconds"].as<int>()},
+            .provider =
+                ProviderMessage{
+                    .message_id = row["id"].as<std::string>(),
+                    .accepted_at = row["accepted_at"].as<std::string>(),
+                    .customer_id = row["provider_customer_id"].as<std::int64_t>(),
+                    .sender_number = row["sender_number"].as<std::string>(),
+                    .recipient = row["recipient"].as<std::string>(),
+                    .body = row["body"].as<std::string>(),
+                    .message_type = candoo_message_type(row["message_type"].as<std::string>()),
+                    .provider_retry_count = row["provider_retry_count"].as<int>(),
+                    .validity_period_seconds = row["validity_period_seconds"].as<int>()},
             .tenant_id = row["tenant_id"].as<std::string>(),
             .reserved_toman = row["reserved_toman"].as<Toman>(),
             .attempt_number = row["submit_attempts"].as<int>()});
@@ -149,7 +154,8 @@ int SubmissionService::submit_once(const OperationContext& context, const std::s
                     "provider_accepted_at = clock_timestamp(), verification_state = 'provisional', "
                     "next_status_poll_at = clock_timestamp() + (? * interval '1 minute'), "
                     "verification_deadline = clock_timestamp() + (? * interval '1 minute'), "
-                    "lease_owner = NULL, lease_expires_at = NULL, last_error_code = NULL WHERE id = ?",
+                    "lease_owner = NULL, lease_expires_at = NULL, last_error_code = NULL WHERE id "
+                    "= ?",
                     result.provider_message_id.value(), config_.first_status_poll_minutes,
                     config_.verification_minutes, message.provider.message_id);
                 insert_worker_event(update, context, "message.status.changed",
@@ -162,12 +168,12 @@ int SubmissionService::submit_once(const OperationContext& context, const std::s
                         update, context, message.tenant_id, message.provider.message_id, "release",
                         message.reserved_toman));
                 }
-                update.execute(context,
-                               "UPDATE finance.message_allocations SET refund_journal_id = j.id "
-                               "FROM finance.journals j WHERE message_id = ?::uuid AND "
-                               "j.tenant_id = ?::uuid AND j.operation = 'release' AND j.reference = ?",
-                               message.provider.message_id, message.tenant_id,
-                               message.provider.message_id);
+                update.execute(
+                    context,
+                    "UPDATE finance.message_allocations SET refund_journal_id = j.id "
+                    "FROM finance.journals j WHERE message_id = ?::uuid AND "
+                    "j.tenant_id = ?::uuid AND j.operation = 'release' AND j.reference = ?",
+                    message.provider.message_id, message.tenant_id, message.provider.message_id);
                 update.execute(context,
                                "UPDATE messaging.messages SET status = 'provider_rejected', "
                                "verification_state = 'verified', financial_state = 'released', "
@@ -187,22 +193,24 @@ int SubmissionService::submit_once(const OperationContext& context, const std::s
                                    "lease_expires_at = NULL, "
                                    "last_error_code = 'submission_retries_exhausted' WHERE id = ?",
                                    message.provider.message_id);
-                    update.execute(context,
-                                   "INSERT INTO integration.dead_letters(topic, reason_code, payload) "
-                                   "VALUES ('candoo.submit', 'submission_retries_exhausted', ?::jsonb) "
-                                   "ON CONFLICT DO NOTHING",
-                                   nlohmann::json{{"message_id", message.provider.message_id}}.dump());
+                    update.execute(
+                        context,
+                        "INSERT INTO integration.dead_letters(topic, reason_code, payload) "
+                        "VALUES ('candoo.submit', 'submission_retries_exhausted', ?::jsonb) "
+                        "ON CONFLICT DO NOTHING",
+                        nlohmann::json{{"message_id", message.provider.message_id}}.dump());
                     insert_worker_event(update, context, "message.status.changed",
                                         message.provider.message_id, message.tenant_id, "failed",
                                         context.correlation_id());
                 } else {
                     const auto delay = retry_policy_.delay(message.attempt_number);
-                    update.execute(context,
-                                   "UPDATE messaging.messages SET status = 'queued', "
-                                   "next_attempt_at = clock_timestamp() + (? * interval '1 millisecond'), "
-                                   "lease_owner = NULL, lease_expires_at = NULL, last_error_code = ? "
-                                   "WHERE id = ?",
-                                   delay.count(), result.provider_code, message.provider.message_id);
+                    update.execute(
+                        context,
+                        "UPDATE messaging.messages SET status = 'queued', "
+                        "next_attempt_at = clock_timestamp() + (? * interval '1 millisecond'), "
+                        "lease_owner = NULL, lease_expires_at = NULL, last_error_code = ? "
+                        "WHERE id = ?",
+                        delay.count(), result.provider_code, message.provider.message_id);
                 }
                 break;
             }
