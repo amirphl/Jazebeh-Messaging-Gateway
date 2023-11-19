@@ -52,10 +52,11 @@ int OutboxService::relay_once(const OperationContext& context, const std::string
                            id, owner);
             ++published;
         } else {
-            update.execute(context,
-                           "UPDATE integration.outbox SET last_error_code = 'kafka_delivery_failed' "
-                           "WHERE id = ? AND lease_owner = ?",
-                           id, owner);
+            update.execute(
+                context,
+                "UPDATE integration.outbox SET last_error_code = 'kafka_delivery_failed' "
+                "WHERE id = ? AND lease_owner = ?",
+                id, owner);
             if (attempts >= 20) {
                 update.execute(context,
                                "INSERT INTO integration.dead_letters(event_id, topic, reason_code, "
@@ -63,10 +64,11 @@ int OutboxService::relay_once(const OperationContext& context, const std::string
                                "FROM integration.outbox WHERE id = ? "
                                "ON CONFLICT DO NOTHING",
                                topic_for(event_type), id);
-                update.execute(context,
-                               "UPDATE integration.outbox SET dead_lettered_at = clock_timestamp(), "
-                               "lease_owner = NULL, lease_expires_at = NULL WHERE id = ?",
-                               id);
+                update.execute(
+                    context,
+                    "UPDATE integration.outbox SET dead_lettered_at = clock_timestamp(), "
+                    "lease_owner = NULL, lease_expires_at = NULL WHERE id = ?",
+                    id);
             }
         }
         update.commit(context);
