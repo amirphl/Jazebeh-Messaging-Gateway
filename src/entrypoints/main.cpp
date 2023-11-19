@@ -9,7 +9,6 @@
 #include <string_view>
 
 #include "adapters/dependency_checks.hpp"
-#include "ports/message_archive.hpp"
 #include "adapters/postgresql.hpp"
 #include "adapters/redis_rate_limiter.hpp"
 #include "application/config.hpp"
@@ -25,6 +24,7 @@
 #include "domain/role.hpp"
 #include "entrypoints/http_server.hpp"
 #include "entrypoints/signal_waiter.hpp"
+#include "ports/message_archive.hpp"
 
 extern char** environ;
 
@@ -195,10 +195,11 @@ int run(const Arguments& arguments, const config::EnvironmentOverrides& environm
                 throw std::invalid_argument{"Candoo must be enabled for provider-balance"};
             }
             CandooAdapter candoo{configuration.candoo, rate_limiter};
-            output = nlohmann::json{{"provider_id", "candoo"},
-                                    {"balance", candoo.balance(context)}};
-        } else if (arguments.command.starts_with("wallet-") || arguments.command.starts_with("pricing-") ||
-            arguments.command.starts_with("finance-")) {
+            output =
+                nlohmann::json{{"provider_id", "candoo"}, {"balance", candoo.balance(context)}};
+        } else if (arguments.command.starts_with("wallet-") ||
+                   arguments.command.starts_with("pricing-") ||
+                   arguments.command.starts_with("finance-")) {
             output = finance.execute_admin(context, arguments.command, input,
                                            arguments.operator_name, arguments.reason);
         } else {
@@ -241,10 +242,17 @@ int run(const Arguments& arguments, const config::EnvironmentOverrides& environm
         worker.start(runtime.stop_token(),
                      [&worker_service](JobContext& job) { worker_service->run_once(job); });
     }
-    HttpServer server{
-        configuration.http, runtime, health,   logger,       telemetry,
-        identity,           finance, messages, reporting,
-        rate_limiter,       arguments.role == Role::api};
+    HttpServer server{configuration.http,
+                      runtime,
+                      health,
+                      logger,
+                      telemetry,
+                      identity,
+                      finance,
+                      messages,
+                      reporting,
+                      rate_limiter,
+                      arguments.role == Role::api};
     signals.start([&runtime, &server](const int) {
         runtime.request_stop();
         server.stop();
