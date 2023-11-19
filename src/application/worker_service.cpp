@@ -13,9 +13,9 @@ namespace jazebeh {
 namespace {
 
 bool cron_field_matches(const std::string& field, const unsigned int value) {
-    return field == "*" || (!field.empty() && field.find_first_not_of("0123456789") ==
-                                                    std::string::npos &&
-                            static_cast<unsigned int>(std::stoul(field)) == value);
+    return field == "*" ||
+           (!field.empty() && field.find_first_not_of("0123456789") == std::string::npos &&
+            static_cast<unsigned int>(std::stoul(field)) == value);
 }
 
 bool refund_due(const config::Finance& config,
@@ -27,7 +27,8 @@ bool refund_due(const config::Finance& config,
         fields.push_back(field);
     }
     if (fields.size() != 5 || fields[2] != "*" || fields[3] != "*" || fields[4] != "*") {
-        throw std::invalid_argument{"refund_schedule must contain minute, hour, and three wildcards"};
+        throw std::invalid_argument{
+            "refund_schedule must contain minute, hour, and three wildcards"};
     }
     const auto now = std::chrono::system_clock::now();
     const auto current_minute = std::chrono::floor<std::chrono::minutes>(now);
@@ -58,9 +59,8 @@ struct WorkerService::Impl {
           finance{finance_service},
           rate_limiter{limiter},
           owner{host_name() + "-" + generate_id()} {
-        if (config.candoo.enabled &&
-            (role == Role::submit_worker || role == Role::status_worker ||
-             role == Role::inbound_sync_worker)) {
+        if (config.candoo.enabled && (role == Role::submit_worker || role == Role::status_worker ||
+                                      role == Role::inbound_sync_worker)) {
             candoo = std::make_unique<CandooAdapter>(config.candoo, rate_limiter);
         }
         if (role == Role::outbox_relay) {
@@ -68,14 +68,15 @@ struct WorkerService::Impl {
             outbox = std::make_unique<OutboxService>(database, *producer);
         }
         if (role == Role::submit_worker) {
-            consumer = std::make_unique<KafkaConsumer>(config.kafka, "submit-worker",
-                                                       std::vector<std::string>{"jazebeh.message.submit"});
+            consumer = std::make_unique<KafkaConsumer>(
+                config.kafka, "submit-worker", std::vector<std::string>{"jazebeh.message.submit"});
             inbox = std::make_unique<InboxService>(database, *consumer);
-            submission = std::make_unique<SubmissionService>(database, finance, candoo.get(),
-                                                              config.candoo);
+            submission =
+                std::make_unique<SubmissionService>(database, finance, candoo.get(), config.candoo);
         }
         if (role == Role::status_worker) {
-            status = std::make_unique<StatusService>(database, finance, candoo.get(), config.candoo);
+            status =
+                std::make_unique<StatusService>(database, finance, candoo.get(), config.candoo);
         }
         if (role == Role::submit_worker || role == Role::status_worker ||
             role == Role::inbound_sync_worker || role == Role::refund_worker) {
