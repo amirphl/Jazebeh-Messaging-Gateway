@@ -45,11 +45,11 @@ std::pair<std::string, std::string> range_filter(const nlohmann::json& filters,
         throw ServiceError{400, "invalid_range", "from and to are required"};
     }
     try {
-        const auto result = database.execute(
-            context,
-            "SELECT ?::timestamptz < ?::timestamptz AND ?::timestamptz <= "
-            "?::timestamptz + (? * interval '1 day') AS valid",
-            from, to, from, to, config.max_report_range_days);
+        const auto result =
+            database.execute(context,
+                             "SELECT ?::timestamptz < ?::timestamptz AND ?::timestamptz <= "
+                             "?::timestamptz + (? * interval '1 day') AS valid",
+                             from, to, from, to, config.max_report_range_days);
         if (!result[0]["valid"].as<bool>()) {
             throw ServiceError{400, "invalid_range", "report date range is invalid or too large"};
         }
@@ -75,14 +75,22 @@ std::pair<std::string, std::string> cursor(const nlohmann::json& filters,
 
 std::string next_cursor(const drogon::orm::Row& row, const std::string& time_column) {
     return base64url_encode(nlohmann::json{{time_column, row[time_column].as<std::string>()},
-                                           {"id", row["id"].as<std::string>()}}.dump());
+                                           {"id", row["id"].as<std::string>()}}
+                                .dump());
 }
 
 void validate_type_status(const std::string& message_type, const std::string& status) {
-    static const std::set<std::string> statuses{
-        "accepted", "queued", "submitting", "submission_unknown", "provider_accepted",
-        "provider_rejected", "delivery_pending", "delivered", "failed", "blacklisted",
-        "manual_review"};
+    static const std::set<std::string> statuses{"accepted",
+                                                "queued",
+                                                "submitting",
+                                                "submission_unknown",
+                                                "provider_accepted",
+                                                "provider_rejected",
+                                                "delivery_pending",
+                                                "delivered",
+                                                "failed",
+                                                "blacklisted",
+                                                "manual_review"};
     if ((!message_type.empty() && !known_message_type(message_type)) ||
         (!status.empty() && !statuses.contains(status))) {
         throw ServiceError{400, "invalid_filter", "message type or status filter is invalid"};
@@ -117,19 +125,24 @@ nlohmann::json ReportingService::messages(const OperationContext& context,
         "SELECT m.id, r.client_message_id, m.client_reference, m.accepted_at, m.sender_id, "
         "m.recipient, m.body, m.message_type, m.status, m.financial_state, m.reserved_toman, "
         "m.charged_toman, m.refunded_toman, m.provider_id FROM messaging.messages m "
-        "JOIN messaging.message_registry r ON r.id = m.id WHERE " + predicates;
+        "JOIN messaging.message_registry r ON r.id = m.id WHERE " +
+        predicates;
     const auto archived =
         " UNION ALL SELECT a.id, a.client_message_id, a.client_reference, a.accepted_at, "
         "a.sender_id, a.recipient, a.body, a.message_type, a.status, a.financial_state, "
-        "a.reserved_toman, a.charged_toman, a.refunded_toman, a.provider_id FROM archive.messages a "
+        "a.reserved_toman, a.charged_toman, a.refunded_toman, a.provider_id FROM archive.messages "
+        "a "
         "JOIN archive.catalog c ON c.partition_name = a.partition_name "
-        "WHERE c.status IN ('verified', 'archived', 'pruned') AND " + predicates;
-    const auto sql = "WITH combined AS (" + hot + archived + ") SELECT id, client_message_id, "
-                     "client_reference, integration.rfc3339(accepted_at) AS created_at, sender_id, "
-                     "recipient, CASE WHEN ? THEN body ELSE NULL END AS body, message_type, status, "
-                     "financial_state, reserved_toman, charged_toman, refunded_toman, provider_id "
-                     "FROM combined WHERE (? = '' OR (accepted_at, id) < (?::timestamptz, ?::uuid)) "
-                     "ORDER BY accepted_at DESC, id DESC LIMIT ?";
+        "WHERE c.status IN ('verified', 'archived', 'pruned') AND " +
+        predicates;
+    const auto sql =
+        "WITH combined AS (" + hot + archived +
+        ") SELECT id, client_message_id, "
+        "client_reference, integration.rfc3339(accepted_at) AS created_at, sender_id, "
+        "recipient, CASE WHEN ? THEN body ELSE NULL END AS body, message_type, status, "
+        "financial_state, reserved_toman, charged_toman, refunded_toman, provider_id "
+        "FROM combined WHERE (? = '' OR (accepted_at, id) < (?::timestamptz, ?::uuid)) "
+        "ORDER BY accepted_at DESC, id DESC LIMIT ?";
     const auto bind = [&](auto&& call) {
         return call(tenant_id, from, to, provider, provider, type, type, sender, sender, status,
                     status, reference, reference, tenant_id, from, to, provider, provider, type,
@@ -143,23 +156,24 @@ nlohmann::json ReportingService::messages(const OperationContext& context,
     const auto count = std::min<std::size_t>(result.size(), static_cast<std::size_t>(limit));
     for (std::size_t index = 0; index < count; ++index) {
         const auto& row = result[index];
-        items.push_back({{"message_id", row["id"].as<std::string>()},
-                         {"client_message_id", row["client_message_id"].as<std::string>()},
-                         {"client_reference", row["client_reference"].isNull()
-                                                  ? nlohmann::json{}
-                                                  : nlohmann::json{row["client_reference"].as<std::string>()}},
-                         {"created_at", row["created_at"].as<std::string>()},
-                         {"sender_id", row["sender_id"].as<std::string>()},
-                         {"recipient", row["recipient"].as<std::string>()},
-                         {"body", row["body"].isNull() ? nlohmann::json{}
-                                                       : nlohmann::json{row["body"].as<std::string>()}},
-                         {"message_type", row["message_type"].as<std::string>()},
-                         {"status", row["status"].as<std::string>()},
-                         {"financial_state", row["financial_state"].as<std::string>()},
-                         {"reserved_amount_toman", row["reserved_toman"].as<Toman>()},
-                         {"charged_amount_toman", row["charged_toman"].as<Toman>()},
-                         {"refunded_amount_toman", row["refunded_toman"].as<Toman>()},
-                         {"provider_id", row["provider_id"].as<std::string>()}});
+        items.push_back(
+            {{"message_id", row["id"].as<std::string>()},
+             {"client_message_id", row["client_message_id"].as<std::string>()},
+             {"client_reference", row["client_reference"].isNull()
+                                      ? nlohmann::json{}
+                                      : nlohmann::json{row["client_reference"].as<std::string>()}},
+             {"created_at", row["created_at"].as<std::string>()},
+             {"sender_id", row["sender_id"].as<std::string>()},
+             {"recipient", row["recipient"].as<std::string>()},
+             {"body", row["body"].isNull() ? nlohmann::json{}
+                                           : nlohmann::json{row["body"].as<std::string>()}},
+             {"message_type", row["message_type"].as<std::string>()},
+             {"status", row["status"].as<std::string>()},
+             {"financial_state", row["financial_state"].as<std::string>()},
+             {"reserved_amount_toman", row["reserved_toman"].as<Toman>()},
+             {"charged_amount_toman", row["charged_toman"].as<Toman>()},
+             {"refunded_amount_toman", row["refunded_toman"].as<Toman>()},
+             {"provider_id", row["provider_id"].as<std::string>()}});
     }
     nlohmann::json next;
     if (result.size() > static_cast<std::size_t>(limit)) {
@@ -175,7 +189,8 @@ nlohmann::json ReportingService::summary(const OperationContext& context,
     const auto granularity = optional_string(filters, "granularity");
     if (granularity != "day" && granularity != "week" && granularity != "month" &&
         granularity != "total") {
-        throw ServiceError{400, "invalid_granularity", "granularity must be day, week, month or total"};
+        throw ServiceError{400, "invalid_granularity",
+                           "granularity must be day, week, month or total"};
     }
     const auto provider = optional_string(filters, "provider_id");
     const auto type = optional_string(filters, "message_type");
@@ -188,23 +203,29 @@ nlohmann::json ReportingService::summary(const OperationContext& context,
         "AND (? = '' OR provider_id = ?) AND (? = '' OR message_type = ?) "
         "AND (? = '' OR sender_id = ?) AND (? = '' OR status = ?) "
         "AND (? = '' OR client_reference = ?)";
-    const auto hot = "SELECT accepted_at, status, charged_toman, refunded_toman, provider_id, "
-                     "message_type, sender_id, client_reference FROM messaging.messages WHERE " +
-                     predicates;
-    const auto archived = " UNION ALL SELECT accepted_at, status, charged_toman, refunded_toman, "
-                          "provider_id, message_type, sender_id, client_reference FROM archive.messages a "
-                          "JOIN archive.catalog c ON c.partition_name = a.partition_name "
-                          "WHERE c.status IN ('verified', 'archived', 'pruned') AND " + predicates;
-    const auto bucket = granularity == "total" ? "'epoch'" : "date_trunc('" + granularity + "', accepted_at)";
-    const auto sql = "WITH combined AS (" + hot + archived + ") SELECT " + bucket +
-                     " AS bucket, integration.rfc3339(" + bucket + ") AS period_start, count(*) AS total, "
-                     "count(*) FILTER (WHERE status = 'delivered') AS delivered, "
-                     "count(*) FILTER (WHERE status = 'failed') AS failed, "
-                     "count(*) FILTER (WHERE status = 'blacklisted') AS blacklisted, "
-                     "count(*) FILTER (WHERE status = 'provider_rejected') AS rejected, "
-                     "count(*) FILTER (WHERE status NOT IN ('delivered', 'failed', 'blacklisted', "
-                     "'provider_rejected')) AS pending, sum(charged_toman) AS charged, "
-                     "sum(refunded_toman) AS refunded FROM combined GROUP BY bucket ORDER BY bucket";
+    const auto hot =
+        "SELECT accepted_at, status, charged_toman, refunded_toman, provider_id, "
+        "message_type, sender_id, client_reference FROM messaging.messages WHERE " +
+        predicates;
+    const auto archived =
+        " UNION ALL SELECT accepted_at, status, charged_toman, refunded_toman, "
+        "provider_id, message_type, sender_id, client_reference FROM archive.messages a "
+        "JOIN archive.catalog c ON c.partition_name = a.partition_name "
+        "WHERE c.status IN ('verified', 'archived', 'pruned') AND " +
+        predicates;
+    const auto bucket =
+        granularity == "total" ? "'epoch'" : "date_trunc('" + granularity + "', accepted_at)";
+    const auto sql =
+        "WITH combined AS (" + hot + archived + ") SELECT " + bucket +
+        " AS bucket, integration.rfc3339(" + bucket +
+        ") AS period_start, count(*) AS total, "
+        "count(*) FILTER (WHERE status = 'delivered') AS delivered, "
+        "count(*) FILTER (WHERE status = 'failed') AS failed, "
+        "count(*) FILTER (WHERE status = 'blacklisted') AS blacklisted, "
+        "count(*) FILTER (WHERE status = 'provider_rejected') AS rejected, "
+        "count(*) FILTER (WHERE status NOT IN ('delivered', 'failed', 'blacklisted', "
+        "'provider_rejected')) AS pending, sum(charged_toman) AS charged, "
+        "sum(refunded_toman) AS refunded FROM combined GROUP BY bucket ORDER BY bucket";
     const auto result = database_.execute(
         context, sql, tenant_id, from, to, provider, provider, type, type, sender, sender, status,
         status, reference, reference, tenant_id, from, to, provider, provider, type, type, sender,
@@ -216,15 +237,17 @@ nlohmann::json ReportingService::summary(const OperationContext& context,
         const auto failed = row["failed"].as<std::int64_t>();
         const auto blacklisted = row["blacklisted"].as<std::int64_t>();
         const auto rejected = row["rejected"].as<std::int64_t>();
-        buckets.push_back({{"period_start", row["period_start"].as<std::string>()},
-                           {"total_messages", total},
-                           {"delivered", delivered},
-                           {"failed", failed},
-                           {"blacklisted", blacklisted},
-                           {"rejected", rejected},
-                           {"pending", total - delivered - failed - blacklisted - rejected},
-                           {"charged_amount_toman", row["charged"].isNull() ? 0 : row["charged"].as<Toman>()},
-                           {"refunded_amount_toman", row["refunded"].isNull() ? 0 : row["refunded"].as<Toman>()}});
+        buckets.push_back(
+            {{"period_start", row["period_start"].as<std::string>()},
+             {"total_messages", total},
+             {"delivered", delivered},
+             {"failed", failed},
+             {"blacklisted", blacklisted},
+             {"rejected", rejected},
+             {"pending", total - delivered - failed - blacklisted - rejected},
+             {"charged_amount_toman", row["charged"].isNull() ? 0 : row["charged"].as<Toman>()},
+             {"refunded_amount_toman",
+              row["refunded"].isNull() ? 0 : row["refunded"].as<Toman>()}});
     }
     return {{"granularity", granularity}, {"currency", "TOMAN"}, {"buckets", std::move(buckets)}};
 }
@@ -244,18 +267,23 @@ nlohmann::json ReportingService::inbound(const OperationContext& context,
         "tenant_id = ? AND (? = '' OR received_at >= ?::timestamptz) "
         "AND (? = '' OR received_at < ?::timestamptz) AND (? = '' OR sender_id = ?) "
         "AND (? = '' OR from_number = ?)";
-    const auto hot = "SELECT id, sender_id, from_number, body, received_at FROM "
-                     "messaging.inbound_messages WHERE " + predicates;
-    const auto archived = " UNION ALL SELECT id, sender_id, from_number, body, received_at FROM "
-                          "archive.inbound_messages WHERE " + predicates;
-    const auto sql = "WITH combined AS (" + hot + archived + ") SELECT id, sender_id, from_number, "
+    const auto hot =
+        "SELECT id, sender_id, from_number, body, received_at FROM "
+        "messaging.inbound_messages WHERE " +
+        predicates;
+    const auto archived =
+        " UNION ALL SELECT id, sender_id, from_number, body, received_at FROM "
+        "archive.inbound_messages WHERE " +
+        predicates;
+    const auto sql = "WITH combined AS (" + hot + archived +
+                     ") SELECT id, sender_id, from_number, "
                      "body, integration.rfc3339(received_at) AS received_at FROM combined "
                      "WHERE (? = '' OR (received_at, id) < (?::timestamptz, ?::uuid)) "
                      "ORDER BY received_at DESC, id DESC LIMIT ?";
-    const auto result = database_.execute(
-        context, sql, tenant_id, from, from, to, to, sender, sender, normalized, normalized,
-        tenant_id, from, from, to, to, sender, sender, normalized, normalized, after_time,
-        after_time, cursor_id, limit + 1);
+    const auto result =
+        database_.execute(context, sql, tenant_id, from, from, to, to, sender, sender, normalized,
+                          normalized, tenant_id, from, from, to, to, sender, sender, normalized,
+                          normalized, after_time, after_time, cursor_id, limit + 1);
     auto items = nlohmann::json::array();
     const auto count = std::min<std::size_t>(result.size(), static_cast<std::size_t>(limit));
     for (std::size_t index = 0; index < count; ++index) {
