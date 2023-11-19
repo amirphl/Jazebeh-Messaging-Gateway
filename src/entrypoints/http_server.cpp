@@ -309,8 +309,9 @@ void HttpServer::register_documentation_handlers() {
                 callback(response);
                 return;
             }
-            const std::string yaml{std::istreambuf_iterator<char>{stream},
-                                   std::istreambuf_iterator<char>{}};
+            std::ostringstream contents;
+            contents << stream.rdbuf();
+            const std::string yaml = contents.str();
             auto response = drogon::HttpResponse::newHttpResponse();
             response->setStatusCode(drogon::k200OK);
             response->setContentTypeString("application/yaml");
@@ -475,16 +476,16 @@ void HttpServer::register_customer_handlers() {
     register_protected(
         "/v1/reports/summary", drogon::Get, "reports:read",
         [this](const OperationContext& context, const drogon::HttpRequestPtr& request) {
-            return ApiResult{.status = drogon::k200OK,
-                             .body = reporting_.summary(context, *context.tenant_id(),
-                                                        report_filters(request))};
+            return ApiResult{
+                .status = drogon::k200OK,
+                .body = reporting_.summary(context, *context.tenant_id(), report_filters(request))};
         });
     register_protected(
         "/v1/inbound-messages", drogon::Get, "inbound:read",
         [this](const OperationContext& context, const drogon::HttpRequestPtr& request) {
-            return ApiResult{.status = drogon::k200OK,
-                             .body = reporting_.inbound(context, *context.tenant_id(),
-                                                        report_filters(request))};
+            return ApiResult{
+                .status = drogon::k200OK,
+                .body = reporting_.inbound(context, *context.tenant_id(), report_filters(request))};
         });
 }
 
