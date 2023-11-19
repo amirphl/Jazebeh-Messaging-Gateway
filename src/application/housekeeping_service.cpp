@@ -7,8 +7,8 @@
 namespace jazebeh {
 
 HousekeepingService::HousekeepingService(const Database& database, FinanceService& finance,
-                                         IInboundProvider* inbound_provider,
-                                         config::Finance config, std::string provider_timezone)
+                                         IInboundProvider* inbound_provider, config::Finance config,
+                                         std::string provider_timezone)
     : database_{database},
       finance_{finance},
       inbound_provider_{inbound_provider},
@@ -24,10 +24,11 @@ int HousekeepingService::recover_once(const OperationContext& context, const std
                         "UPDATE messaging.messages SET status = 'queued', lease_owner = NULL, "
                         "lease_expires_at = NULL WHERE status = 'accepted' "
                         "AND accepted_at < clock_timestamp() - interval '1 minute'");
-    transaction.execute(context,
-                        "UPDATE messaging.messages SET lease_owner = NULL, lease_expires_at = NULL "
-                        "WHERE status IN ('queued', 'provider_accepted', 'delivery_pending', "
-                        "'submission_unknown', 'delivered') AND lease_expires_at < clock_timestamp()");
+    transaction.execute(
+        context,
+        "UPDATE messaging.messages SET lease_owner = NULL, lease_expires_at = NULL "
+        "WHERE status IN ('queued', 'provider_accepted', 'delivery_pending', "
+        "'submission_unknown', 'delivered') AND lease_expires_at < clock_timestamp()");
     const auto ambiguous = transaction.execute(
         context,
         "UPDATE messaging.messages SET status = 'submission_unknown', "
@@ -37,9 +38,9 @@ int HousekeepingService::recover_once(const OperationContext& context, const std
         "WHERE status = 'submitting' AND lease_expires_at < clock_timestamp() "
         "RETURNING id, tenant_id");
     for (const auto& row : ambiguous) {
-        insert_worker_event(transaction, context, "message.status.changed", row["id"].as<std::string>(),
-                            row["tenant_id"].as<std::string>(), "submission_unknown",
-                            context.correlation_id());
+        insert_worker_event(transaction, context, "message.status.changed",
+                            row["id"].as<std::string>(), row["tenant_id"].as<std::string>(),
+                            "submission_unknown", context.correlation_id());
     }
     for (const auto parent : {"messages", "attempts", "status_observations"}) {
         for (int offset = 0; offset < 3; ++offset) {
@@ -103,11 +104,12 @@ int HousekeepingService::refund_once(const OperationContext& context, const std:
                        "UPDATE finance.message_allocations SET refund_journal_id = ? "
                        "WHERE message_id = ?::uuid",
                        journal, id);
-        update.execute(context,
-                       "UPDATE messaging.messages SET financial_state = 'refunded', "
-                       "refunded_toman = reserved_toman, lease_owner = NULL, lease_expires_at = NULL "
-                       "WHERE id = ?",
-                       id);
+        update.execute(
+            context,
+            "UPDATE messaging.messages SET financial_state = 'refunded', "
+            "refunded_toman = reserved_toman, lease_owner = NULL, lease_expires_at = NULL "
+            "WHERE id = ?",
+            id);
         insert_worker_event(update, context, "message.status.changed", id, tenant_id,
                             row["status"].as<std::string>(), context.correlation_id());
         update.commit(context);
@@ -121,10 +123,10 @@ int HousekeepingService::inbound_once(const OperationContext& context, const std
         !acquire_singleton(database_, context, "inbound-sync-worker", owner)) {
         return 0;
     }
-    const auto cursor = database_.execute(
-        context,
-        "SELECT coalesce(max(last_provider_message_id), 0) AS last_id "
-        "FROM integration.inbound_cursors WHERE provider_id = 'candoo'");
+    const auto cursor =
+        database_.execute(context,
+                          "SELECT coalesce(max(last_provider_message_id), 0) AS last_id "
+                          "FROM integration.inbound_cursors WHERE provider_id = 'candoo'");
     auto last_id = cursor[0]["last_id"].as<std::int64_t>();
     int stored = 0;
     for (int page = 0; page < 1000; ++page) {
