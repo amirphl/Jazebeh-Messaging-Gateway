@@ -35,17 +35,20 @@ int StatusService::poll_once(const OperationContext& context, const std::string&
     const auto rows = transaction.execute(
         context,
         std::string{"WITH candidates AS (SELECT id, accepted_at FROM messaging.messages "} +
-        "WHERE status IN ('provider_accepted', 'delivery_pending', 'submission_unknown', 'delivered') "
-        "AND next_status_poll_at IS NOT NULL AND next_status_poll_at <= clock_timestamp() "
-        "AND (lease_expires_at IS NULL OR lease_expires_at < clock_timestamp()) "
-        "ORDER BY next_status_poll_at, id FOR UPDATE SKIP LOCKED LIMIT " +
-            std::to_string(config_.status_batch_size) + ") "
-        "UPDATE messaging.messages m SET lease_owner = ?, "
-        "lease_expires_at = clock_timestamp() + interval '60 seconds' FROM candidates "
-        "WHERE m.id = candidates.id AND m.accepted_at = candidates.accepted_at "
-        "RETURNING m.id, m.tenant_id, m.provider_customer_id, "
-        "CASE WHEN m.accepted_at < clock_timestamp() - interval '48 hours' "
-        "THEN to_char(m.accepted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') ELSE '' END AS archive_date",
+            "WHERE status IN ('provider_accepted', 'delivery_pending', 'submission_unknown', "
+            "'delivered') "
+            "AND next_status_poll_at IS NOT NULL AND next_status_poll_at <= clock_timestamp() "
+            "AND (lease_expires_at IS NULL OR lease_expires_at < clock_timestamp()) "
+            "ORDER BY next_status_poll_at, id FOR UPDATE SKIP LOCKED LIMIT " +
+            std::to_string(config_.status_batch_size) +
+            ") "
+            "UPDATE messaging.messages m SET lease_owner = ?, "
+            "lease_expires_at = clock_timestamp() + interval '60 seconds' FROM candidates "
+            "WHERE m.id = candidates.id AND m.accepted_at = candidates.accepted_at "
+            "RETURNING m.id, m.tenant_id, m.provider_customer_id, "
+            "CASE WHEN m.accepted_at < clock_timestamp() - interval '48 hours' "
+            "THEN to_char(m.accepted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') ELSE '' END AS "
+            "archive_date",
         owner);
     transaction.commit(context);
     std::vector<StatusClaim> claims;
@@ -75,7 +78,8 @@ int StatusService::poll_once(const OperationContext& context, const std::string&
             context,
             "SELECT status, financial_state, reserved_toman, verification_state, "
             "(verification_deadline IS NOT NULL AND verification_deadline <= clock_timestamp()) "
-            "AS window_complete FROM messaging.messages WHERE id = ? AND lease_owner = ? FOR UPDATE",
+            "AS window_complete FROM messaging.messages WHERE id = ? AND lease_owner = ? FOR "
+            "UPDATE",
             claim.id, owner);
         if (current_result.empty()) {
             continue;
@@ -92,7 +96,8 @@ int StatusService::poll_once(const OperationContext& context, const std::string&
                                                       .raw_code = -999,
                                                       .provider_observed_at = {}}
                                      : found->second;
-        const auto normalized = normalize_provider_status(observation.raw_status, observation.raw_code);
+        const auto normalized =
+            normalize_provider_status(observation.raw_status, observation.raw_code);
         const auto source = claim.archive_date.empty() ? "customer_id" : "archive_customer_id";
         update.execute(context,
                        "INSERT INTO provider.status_observations(message_id, message_accepted_at, "
@@ -101,11 +106,12 @@ int StatusService::poll_once(const OperationContext& context, const std::string&
                        observation.raw_status, observation.raw_code, normalized.value_or("unknown"),
                        source, claim.id);
         if (!normalized) {
-            update.execute(context,
-                           "UPDATE messaging.messages SET next_status_poll_at = clock_timestamp() + "
-                           "(? * interval '1 second'), lease_owner = NULL, lease_expires_at = NULL, "
-                           "last_status_at = clock_timestamp(), last_error_code = ? WHERE id = ?",
-                           config_.status_poll_interval_seconds, observation.raw_status, claim.id);
+            update.execute(
+                context,
+                "UPDATE messaging.messages SET next_status_poll_at = clock_timestamp() + "
+                "(? * interval '1 second'), lease_owner = NULL, lease_expires_at = NULL, "
+                "last_status_at = clock_timestamp(), last_error_code = ? WHERE id = ?",
+                config_.status_poll_interval_seconds, observation.raw_status, claim.id);
             update.commit(context);
             continue;
         }
@@ -113,15 +119,16 @@ int StatusService::poll_once(const OperationContext& context, const std::string&
         const bool late_correction =
             current.financial_state != "reserved" && current.status != new_status;
         if (late_correction) {
-            update.execute(context,
-                           "UPDATE messaging.messages SET status = 'manual_review', "
-                           "verification_state = 'manual_review', financial_state = 'review', "
-                           "finance_review = true, last_status_at = clock_timestamp(), "
-                           "lease_owner = NULL, lease_expires_at = NULL, next_status_poll_at = NULL "
-                           "WHERE id = ?",
-                           claim.id);
-            insert_worker_event(update, context, "message.status.changed", claim.id, claim.tenant_id,
-                                "manual_review", context.correlation_id());
+            update.execute(
+                context,
+                "UPDATE messaging.messages SET status = 'manual_review', "
+                "verification_state = 'manual_review', financial_state = 'review', "
+                "finance_review = true, last_status_at = clock_timestamp(), "
+                "lease_owner = NULL, lease_expires_at = NULL, next_status_poll_at = NULL "
+                "WHERE id = ?",
+                claim.id);
+            insert_worker_event(update, context, "message.status.changed", claim.id,
+                                claim.tenant_id, "manual_review", context.correlation_id());
         } else if (new_status == "delivered") {
             const bool settle = current_result[0]["window_complete"].as<bool>() &&
                                 current.financial_state == "reserved";
@@ -133,35 +140,36 @@ int StatusService::poll_once(const OperationContext& context, const std::string&
                                "WHERE message_id = ?::uuid",
                                journal, claim.id);
             }
-            update.execute(context,
-                           "UPDATE messaging.messages SET status = 'delivered', "
-                           "verification_state = CASE WHEN ? THEN 'verified' ELSE 'provisional' END, "
-                           "financial_state = CASE WHEN ? THEN 'charged' ELSE financial_state END, "
-                           "charged_toman = CASE WHEN ? THEN reserved_toman ELSE charged_toman END, "
-                           "provider_message_id = coalesce(?, provider_message_id), "
-                           "last_status_at = clock_timestamp(), "
-                           "delivered_at = CASE WHEN ? THEN clock_timestamp() ELSE delivered_at END, "
-                           "next_status_poll_at = CASE WHEN ? THEN NULL ELSE "
-                           "clock_timestamp() + (? * interval '1 second') END, "
-                           "lease_owner = NULL, lease_expires_at = NULL, last_error_code = NULL "
-                           "WHERE id = ?",
-                           current_result[0]["window_complete"].as<bool>(), settle, settle,
-                           observation.provider_message_id,
-                           current_result[0]["window_complete"].as<bool>(),
-                           current_result[0]["window_complete"].as<bool>(),
-                           config_.status_poll_interval_seconds, claim.id);
+            update.execute(
+                context,
+                "UPDATE messaging.messages SET status = 'delivered', "
+                "verification_state = CASE WHEN ? THEN 'verified' ELSE 'provisional' END, "
+                "financial_state = CASE WHEN ? THEN 'charged' ELSE financial_state END, "
+                "charged_toman = CASE WHEN ? THEN reserved_toman ELSE charged_toman END, "
+                "provider_message_id = coalesce(?, provider_message_id), "
+                "last_status_at = clock_timestamp(), "
+                "delivered_at = CASE WHEN ? THEN clock_timestamp() ELSE delivered_at END, "
+                "next_status_poll_at = CASE WHEN ? THEN NULL ELSE "
+                "clock_timestamp() + (? * interval '1 second') END, "
+                "lease_owner = NULL, lease_expires_at = NULL, last_error_code = NULL "
+                "WHERE id = ?",
+                current_result[0]["window_complete"].as<bool>(), settle, settle,
+                observation.provider_message_id, current_result[0]["window_complete"].as<bool>(),
+                current_result[0]["window_complete"].as<bool>(),
+                config_.status_poll_interval_seconds, claim.id);
             if (current.status != "delivered" || settle) {
                 insert_worker_event(update, context, "message.status.changed", claim.id,
                                     claim.tenant_id, "delivered", context.correlation_id());
             }
         } else if (refundable_terminal_status(new_status)) {
-            update.execute(context,
-                           "UPDATE messaging.messages SET status = ?, verification_state = 'verified', "
-                           "provider_message_id = coalesce(?, provider_message_id), "
-                           "last_status_at = clock_timestamp(), next_status_poll_at = NULL, "
-                           "lease_owner = NULL, lease_expires_at = NULL, last_error_code = NULL "
-                           "WHERE id = ?",
-                           new_status, observation.provider_message_id, claim.id);
+            update.execute(
+                context,
+                "UPDATE messaging.messages SET status = ?, verification_state = 'verified', "
+                "provider_message_id = coalesce(?, provider_message_id), "
+                "last_status_at = clock_timestamp(), next_status_poll_at = NULL, "
+                "lease_owner = NULL, lease_expires_at = NULL, last_error_code = NULL "
+                "WHERE id = ?",
+                new_status, observation.provider_message_id, claim.id);
             if (current.status != new_status) {
                 insert_worker_event(update, context, "message.status.changed", claim.id,
                                     claim.tenant_id, new_status, context.correlation_id());
