@@ -77,6 +77,12 @@ def main():
         assert len(statuses) == len(list(migrations.glob("V*.sql")))
         assert all(item["applied"] for item in statuses)
 
+        psql(database, "INSERT INTO integration.schema_migrations "
+                       "(version, description, checksum, execution_ms) "
+                       "VALUES ('V998', 'missing local migration', repeat('0', 64), 0)")
+        run(admin + ["--command", "migration-status"], environment, expected=2)
+        psql(database, "DELETE FROM integration.schema_migrations WHERE version = 'V998'")
+
         bad_checksum = work / "checksum-migrations"
         shutil.copytree(migration_copy, bad_checksum)
         with (bad_checksum / "V001__schemas_and_migrations.sql").open("a") as changed:
