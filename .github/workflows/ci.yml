@@ -72,7 +72,7 @@ jobs:
           echo "$RUNNER_TEMP/ci-tools/bin" >> "$GITHUB_PATH"
           test "$(g++ -dumpversion)" = 13
       - name: Restore locked dependencies
-        run: conan install . --profile:all="${CONAN_PROFILE}" --lockfile=conan.lock --build=missing
+        run: conan install . --profile:all="${CONAN_PROFILE}" --lockfile=conan.lock --build=missing --conf tools.cmake:cmake_program="$(command -v cmake)"
       - name: Check dependencies and known vulnerabilities
         run: ./scripts/check-dependencies.sh
       - name: Initialize CodeQL
