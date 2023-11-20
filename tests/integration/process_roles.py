@@ -2,6 +2,7 @@
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -23,6 +24,20 @@ def request(port, path, headers=None, expected=200):
     if status != expected:
         raise RuntimeError(f"{path}: expected {expected}, got {status}: {document}")
     return document
+
+
+def request_with_control_character_id(port):
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as connection:
+        connection.sendall(
+            b"GET /v1/senders HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            b"X-Request-Id: invalid\x01identifier\r\nConnection: close\r\n\r\n"
+        )
+        response = b""
+        while chunk := connection.recv(4096):
+            response += chunk
+    status = int(response.split(b" ", 2)[1])
+    if status != 401:
+        raise RuntimeError(f"control-character request ID: expected 401, got {status}: {response!r}")
 
 
 def wait_live(process, port):
@@ -63,6 +78,7 @@ def main():
             if version["version"] != "0.2.0":
                 raise RuntimeError(f"unexpected version: {version}")
             if role == "api":
+                request_with_control_character_id(port)
                 sample = request(
                     port,
                     "/internal/runtime/sample",
