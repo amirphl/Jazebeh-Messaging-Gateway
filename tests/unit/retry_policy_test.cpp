@@ -8,7 +8,8 @@ namespace jazebeh {
 namespace {
 
 TEST(RetryPolicyTest, AppliesBoundedExponentialFullJitter) {
-    RetryPolicy zero{std::chrono::milliseconds{100}, std::chrono::milliseconds{500}, [] { return 0.0; }};
+    RetryPolicy zero{std::chrono::milliseconds{100}, std::chrono::milliseconds{500},
+                     [] { return 0.0; }};
     EXPECT_EQ(zero.delay(1).count(), 0);
     EXPECT_EQ(zero.delay(4).count(), 0);
     RetryPolicy maximum{std::chrono::milliseconds{100}, std::chrono::milliseconds{500},
