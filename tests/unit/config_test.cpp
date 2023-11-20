@@ -28,6 +28,21 @@ class SecretFile {
     std::filesystem::path path_;
 };
 
+class ConfigFile {
+   public:
+    explicit ConfigFile(const std::string_view suffix)
+        : path_{std::filesystem::temp_directory_path() / ("jazebeh-config-" + generate_id())} {
+        std::ifstream input{development_config(), std::ios::binary};
+        std::ofstream output{path_};
+        output << input.rdbuf() << suffix;
+    }
+    ~ConfigFile() { std::filesystem::remove(path_); }
+    [[nodiscard]] const std::filesystem::path& path() const { return path_; }
+
+   private:
+    std::filesystem::path path_;
+};
+
 TEST(ConfigTest, LoadsDevelopmentDefaults) {
     const auto config = load(development_config());
     EXPECT_EQ(config.database.host, "postgres");
@@ -59,9 +74,19 @@ TEST(ConfigTest, RejectsInvalidPoolsUrlsAndProviderLimits) {
     EXPECT_THROW(load(development_config(), {{"JAZEBEH__DATABASE__API_POOL_SIZE", "0"}}), Error);
     EXPECT_THROW(load(development_config(), {{"JAZEBEH__APP__PUBLIC_BASE_URL", "not-a-url"}}),
                  Error);
+    EXPECT_THROW(load(development_config(), {{"JAZEBEH__CANDOO__BASE_URL", "not-a-url"}}), Error);
+    EXPECT_THROW(load(development_config(), {{"JAZEBEH__DATABASE__SSLMODE", "invalid"}}), Error);
     EXPECT_THROW(load(development_config(), {{"JAZEBEH__CANDOO__MAX_BATCH_SIZE", "101"}}), Error);
     EXPECT_THROW(load(development_config(), {{"JAZEBEH__CANDOO__VERIFICATION_MINUTES", "14"}}),
                  Error);
+}
+
+TEST(ConfigTest, RejectsUnknownTomlSectionsAndKeys) {
+    const ConfigFile unknown_section{"\n[unknown]\nvalue = 1\n"};
+    EXPECT_THROW(load(unknown_section.path()), Error);
+
+    const ConfigFile unknown_key{"\nunknown_key = 1\n"};
+    EXPECT_THROW(load(unknown_key.path()), Error);
 }
 
 TEST(ConfigTest, ValidatesAllRolePoolsAcrossDeploymentSlots) {
