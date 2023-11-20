@@ -5,3 +5,5 @@ build
 .cache
 CMakeUserPresets.json
 *.log
+.superpowers/*
+jazebeh-gateway-build-base-*.tar.gz
