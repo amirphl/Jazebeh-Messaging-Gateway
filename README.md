@@ -96,6 +96,24 @@ The dependency check validates the restored Conan graph offline and audits the P
 
 ## Local runtime
 
+### Build with an offline base image
+
+**Do not build the base image on the local device.** The developer provides
+`jazebeh-gateway-build-base:0.2.0-musl1` externally as an image archive. Load the
+provided archive on the Mac, then build the gateway:
+
+```bash
+docker image load -i jazebeh-gateway-build-base-0.2.0-musl1.tar.gz
+docker compose -f deploy/compose/development.yml build api
+```
+
+The base image includes the pinned build tools, Conan dependency cache, and
+runtime packages. The gateway build resolves Conan dependencies without network
+access. Obtain an updated base image from the developer whenever `conanfile.py`,
+`conan.lock`, the Linux Conan profile, `requirements-dev.txt`, or the base
+Dockerfile changes. The base Dockerfile is for external image preparation only.
+The Compose service images are separate and must also be present locally.
+
 Start PostgreSQL, single-broker Kafka in KRaft mode, Redis, the deterministic Candoo mock, the OpenTelemetry Collector, and all application roles with one command:
 
 ```bash
