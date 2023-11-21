@@ -4,6 +4,7 @@ x-gateway: &gateway
   build:
     context: ../..
     dockerfile: deploy/runtime/Dockerfile
+    network: host
   image: jazebeh-gateway:0.2.0
   restart: unless-stopped
   environment: &gateway-environment
