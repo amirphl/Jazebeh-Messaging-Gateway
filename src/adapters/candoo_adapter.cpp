@@ -43,7 +43,7 @@ std::int64_t integer_value(const nlohmann::json& value, const std::string_view f
 }
 
 nlohmann::json response_array(const std::string& body) {
-    const auto document = nlohmann::json::parse(body);
+    auto document = nlohmann::json::parse(body);
     if (document.is_array()) {
         return document;
     }
@@ -266,7 +266,7 @@ std::vector<ProviderSubmission> CandooAdapter::submit(
                        "http_" + std::to_string(response.status), response.status);
     }
     if (response.status != 200) {
-        const auto code = response.body.find("insufficient credit") != std::string::npos
+        const auto code = response.body.contains("insufficient credit")
                               ? "insufficient_credit"
                               : "http_" + std::to_string(response.status);
         return failure(ProviderOutcome::rejected, code, response.status);
@@ -331,7 +331,7 @@ std::vector<ProviderStatus> CandooAdapter::status_by_customer(
     const auto path = std::string{"/api/v3.0.1/get-status-customer-id"} +
                       (archive_date ? "/" + *archive_date : "");
     const auto response =
-        impl_->request(context, drogon::Post, path, nlohmann::json{customer_ids}.dump(), true);
+        impl_->request(context, drogon::Post, path, nlohmann::json(customer_ids).dump(), true);
     if (!response.transport_ok) {
         throw ServiceError{503, "provider_transport_" + response.body,
                            "Candoo status transport failed"};
@@ -357,7 +357,7 @@ std::vector<ProviderStatus> CandooAdapter::status_by_message(
     const auto path = std::string{archive_date ? "/api/v3.0.1/get-status-archive/" + *archive_date
                                                : "/api/v3.0.1/get-status"};
     const auto response =
-        impl_->request(context, drogon::Post, path, nlohmann::json{message_ids}.dump(), true);
+        impl_->request(context, drogon::Post, path, nlohmann::json(message_ids).dump(), true);
     if (!response.transport_ok) {
         throw ServiceError{503, "provider_transport_" + response.body,
                            "Candoo status transport failed"};
@@ -423,6 +423,7 @@ std::string CandooAdapter::balance(const OperationContext& context) {
             return document.get<std::string>();
         }
     } catch (const nlohmann::json::parse_error&) {
+        throw ServiceError{503, "invalid_provider_balance", "Candoo balance response is invalid"};
     }
     throw ServiceError{503, "invalid_provider_balance", "Candoo balance response is invalid"};
 }
