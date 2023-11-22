@@ -13,8 +13,8 @@ WorkerLoop::WorkerLoop(const Role role, const Logger& logger, Telemetry& telemet
 WorkerLoop::~WorkerLoop() { close(); }
 
 void WorkerLoop::start(StopToken stop_token, std::function<void(JobContext&)> handler) {
-    worker_ = std::jthread{[this, stop_token = std::move(stop_token),
-                            handler = std::move(handler)]() mutable {
+    worker_ = std::thread{[this, stop_token = std::move(stop_token),
+                           handler = std::move(handler)]() mutable {
         while (!stop_token.stop_requested() && !stop_source_.token().stop_requested()) {
             auto job = JobContext::create(role_name(role_), std::chrono::seconds{30}, stop_token);
             auto span = telemetry_.start_span(job.operation(), "worker.run");
@@ -27,8 +27,6 @@ void WorkerLoop::start(StopToken stop_token, std::function<void(JobContext&)> ha
                 job.operation().set_metadata("error_code", "SQLSTATE " + error.sqlState());
                 job.operation().set_metadata("database_error",
                                              config::redact(error.what()).substr(0, 500));
-                job.operation().set_metadata("database_query",
-                                             config::redact(error.query()).substr(0, 500));
                 logger_.error(job.operation(), "worker iteration failed");
                 telemetry_.record_job(role_name(role_), false);
             } catch (const ServiceError& error) {
