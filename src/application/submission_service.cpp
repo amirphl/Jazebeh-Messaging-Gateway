@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <map>
 
+#include "application/service_error.hpp"
 #include "application/worker_repository.hpp"
 #include "domain/crypto.hpp"
 #include "domain/message.hpp"
@@ -19,7 +20,7 @@ struct ClaimedMessage {
 
 void update_attempt(SqlTransaction& transaction, const OperationContext& context,
                     const ClaimedMessage& claimed, const ProviderSubmission& result) {
-    const auto outcome = [&] {
+    const auto* const outcome = [&] {
         switch (result.outcome) {
             case ProviderOutcome::accepted:
                 return "accepted";
@@ -147,6 +148,10 @@ int SubmissionService::submit_once(const OperationContext& context, const std::s
         update_attempt(update, context, message, result);
         switch (result.outcome) {
             case ProviderOutcome::accepted:
+                if (!result.provider_message_id) {
+                    throw ServiceError{503, "invalid_provider_submission",
+                                       "accepted provider response lacks a message ID"};
+                }
                 update.execute(
                     context,
                     "UPDATE messaging.messages SET status = 'provider_accepted', "
@@ -171,7 +176,8 @@ int SubmissionService::submit_once(const OperationContext& context, const std::s
                 update.execute(
                     context,
                     "UPDATE finance.message_allocations SET refund_journal_id = j.id "
-                    "FROM finance.journals j WHERE message_id = ?::uuid AND "
+                    "FROM finance.journals j WHERE finance.message_allocations.message_id = "
+                    "?::uuid AND "
                     "j.tenant_id = ?::uuid AND j.operation = 'release' AND j.reference = ?",
                     message.provider.message_id, message.tenant_id, message.provider.message_id);
                 update.execute(context,
