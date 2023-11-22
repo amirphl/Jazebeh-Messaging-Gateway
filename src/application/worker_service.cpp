@@ -1,8 +1,12 @@
 #include "application/worker_service.hpp"
 
 #include <chrono>
+#include <cstdlib>
+#include <ctime>
+#include <mutex>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <vector>
 
 #include "application/logger.hpp"
@@ -35,26 +39,47 @@ bool refund_due(const config::Finance& config,
     if (last_run && std::chrono::floor<std::chrono::minutes>(*last_run) == current_minute) {
         return false;
     }
+    unsigned int minute;
+    unsigned int hour;
+#if __cpp_lib_chrono >= 201907L
     const auto zone = std::chrono::locate_zone(config.refund_timezone);
     const std::chrono::zoned_time zoned{zone, now};
     const auto local = zoned.get_local_time();
-    const auto days = std::chrono::floor<std::chrono::days>(local);
-    const std::chrono::year_month_day date{days};
-    const auto time = std::chrono::hh_mm_ss{local - days};
-    return cron_field_matches(fields[0], static_cast<unsigned int>(time.minutes().count())) &&
-           cron_field_matches(fields[1], static_cast<unsigned int>(time.hours().count())) &&
-           cron_field_matches(fields[2], static_cast<unsigned int>(date.day())) &&
-           cron_field_matches(fields[3], static_cast<unsigned int>(date.month())) &&
-           cron_field_matches(fields[4], std::chrono::weekday{days}.c_encoding());
+    const auto time = std::chrono::hh_mm_ss{local - std::chrono::floor<std::chrono::days>(local)};
+    minute = static_cast<unsigned int>(time.minutes().count());
+    hour = static_cast<unsigned int>(time.hours().count());
+#else
+    static std::mutex timezone_mutex;
+    std::lock_guard lock{timezone_mutex};
+    const char* previous = std::getenv("TZ");
+    const std::optional<std::string> saved =
+        previous == nullptr ? std::nullopt : std::optional<std::string>{previous};
+    if (setenv("TZ", config.refund_timezone.c_str(), 1) != 0) {
+        throw std::runtime_error{"cannot configure refund timezone"};
+    }
+    tzset();
+    const auto current = std::chrono::system_clock::to_time_t(now);
+    std::tm local{};
+    localtime_r(&current, &local);
+    if (saved) {
+        static_cast<void>(setenv("TZ", saved->c_str(), 1));
+    } else {
+        static_cast<void>(unsetenv("TZ"));
+    }
+    tzset();
+    minute = static_cast<unsigned int>(local.tm_min);
+    hour = static_cast<unsigned int>(local.tm_hour);
+#endif
+    return cron_field_matches(fields[0], minute) && cron_field_matches(fields[1], hour);
 }
 
 }  // namespace
 
 struct WorkerService::Impl {
-    Impl(const Role worker_role, const config::Config& worker_config, const Database& db,
+    Impl(const Role worker_role, config::Config worker_config, const Database& db,
          FinanceService& finance_service, RedisRateLimiter& limiter)
         : role{worker_role},
-          config{worker_config},
+          config{std::move(worker_config)},
           database{db},
           finance{finance_service},
           rate_limiter{limiter},
