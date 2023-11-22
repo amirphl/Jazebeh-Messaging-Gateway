@@ -19,7 +19,7 @@ void HealthService::start() {
     if (worker_.joinable()) {
         throw std::logic_error("health service already started");
     }
-    worker_ = std::jthread{[this, stop_token = stop_source_.token()] {
+    worker_ = std::thread{[this, stop_token = stop_source_.token()] {
         while (!stop_token.stop_requested()) {
             refresh();
             stop_token.wait_until(std::chrono::steady_clock::now() + interval_);
@@ -30,10 +30,15 @@ void HealthService::start() {
 void HealthService::refresh() noexcept {
     auto job = JobContext::create("dependency-health", std::chrono::milliseconds{10000},
                                   stop_source_.token());
-    static_cast<void>(refresh(job.operation()));
+    try {
+        static_cast<void>(refresh(job.operation()));
+    } catch (const std::exception&) {
+        std::lock_guard lock{mutex_};
+        snapshot_.ready = false;
+    }
 }
 
-HealthSnapshot HealthService::refresh(OperationContext& context) noexcept {
+HealthSnapshot HealthService::refresh(OperationContext& context) {
     auto span = telemetry_.start_span(context, "dependency.health");
     std::vector<DependencyStatus> statuses;
     statuses.reserve(checks_.size());
