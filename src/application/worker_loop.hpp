@@ -21,7 +21,7 @@ class WorkerLoop {
     const Logger& logger_;
     Telemetry& telemetry_;
     StopSource stop_source_;
-    std::jthread worker_;
+    std::thread worker_;
 };
 
 }  // namespace jazebeh
