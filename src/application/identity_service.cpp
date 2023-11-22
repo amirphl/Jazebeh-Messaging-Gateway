@@ -327,8 +327,17 @@ nlohmann::json IdentityService::execute_admin(const OperationContext& context,
             tenant_id);
         auto items = nlohmann::json::array();
         for (const auto& row : result) {
+            const auto key_id = row_string(row, "id");
+            const auto granted_scopes = database_.execute(
+                context,
+                "SELECT scope FROM identity.api_key_scopes WHERE api_key_id = ? ORDER BY scope",
+                key_id);
+            auto scopes = nlohmann::json::array();
+            for (const auto& scope : granted_scopes) {
+                scopes.push_back(row_string(scope, "scope"));
+            }
             items.push_back(
-                {{"api_key_id", row_string(row, "id")},
+                {{"api_key_id", key_id},
                  {"name", row_string(row, "name")},
                  {"prefix", row_string(row, "prefix")},
                  {"created_at", row_string(row, "created_at")},
@@ -342,7 +351,8 @@ nlohmann::json IdentityService::execute_admin(const OperationContext& context,
                                       ? nlohmann::json{}
                                       : nlohmann::json(row_string(row, "last_used_at"))},
                  {"requests_per_second", row["requests_per_second"].as<int>()},
-                 {"burst", row["burst"].as<int>()}});
+                 {"burst", row["burst"].as<int>()},
+                 {"scopes", std::move(scopes)}});
         }
         return {{"items", std::move(items)}};
     }
