@@ -26,7 +26,7 @@ class HealthService {
 
     void start();
     void refresh() noexcept;
-    [[nodiscard]] HealthSnapshot refresh(OperationContext& context) noexcept;
+    [[nodiscard]] HealthSnapshot refresh(OperationContext& context);
     void close() noexcept;
     [[nodiscard]] HealthSnapshot snapshot() const;
 
@@ -36,7 +36,7 @@ class HealthService {
     const Logger& logger_;
     Telemetry& telemetry_;
     StopSource stop_source_;
-    std::jthread worker_;
+    std::thread worker_;
     mutable std::mutex mutex_;
     HealthSnapshot snapshot_;
 };
