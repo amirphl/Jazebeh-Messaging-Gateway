@@ -106,8 +106,34 @@ std::string postgresql_placeholders(const std::string_view sql) {
     result.reserve(sql.size() + 16);
     std::size_t parameter = 0;
     char quote = '\0';
+    std::string dollar_quote;
+    bool line_comment = false;
+    bool block_comment = false;
     for (std::size_t index = 0; index < sql.size(); ++index) {
         const auto character = sql[index];
+        if (line_comment) {
+            result.push_back(character);
+            line_comment = character != '\n';
+            continue;
+        }
+        if (block_comment) {
+            result.push_back(character);
+            if (character == '*' && index + 1 < sql.size() && sql[index + 1] == '/') {
+                result.push_back(sql[++index]);
+                block_comment = false;
+            }
+            continue;
+        }
+        if (!dollar_quote.empty()) {
+            if (character == '$' && sql.substr(index, dollar_quote.size()) == dollar_quote) {
+                result += dollar_quote;
+                index += dollar_quote.size() - 1;
+                dollar_quote.clear();
+            } else {
+                result.push_back(character);
+            }
+            continue;
+        }
         if (quote != '\0') {
             result.push_back(character);
             if (character == quote) {
@@ -119,7 +145,30 @@ std::string postgresql_placeholders(const std::string_view sql) {
             }
             continue;
         }
-        if (character == '\'' || character == '"') {
+        if (character == '-' && index + 1 < sql.size() && sql[index + 1] == '-') {
+            result += "--";
+            ++index;
+            line_comment = true;
+        } else if (character == '/' && index + 1 < sql.size() && sql[index + 1] == '*') {
+            result += "/*";
+            ++index;
+            block_comment = true;
+        } else if (character == '$') {
+            const auto end = sql.find('$', index + 1);
+            const auto valid_tag =
+                end != std::string_view::npos &&
+                std::ranges::all_of(
+                    sql.substr(index + 1, end - index - 1), [](const unsigned char tag_character) {
+                        return std::isalnum(tag_character) != 0 || tag_character == '_';
+                    });
+            if (valid_tag) {
+                dollar_quote = sql.substr(index, end - index + 1);
+                result += dollar_quote;
+                index = end;
+            } else {
+                result.push_back(character);
+            }
+        } else if (character == '\'' || character == '"') {
             quote = character;
             result.push_back(character);
         } else if (character == '?') {
@@ -310,6 +359,14 @@ std::vector<MigrationStatus> MigrationRunner::status(const OperationContext& con
         throw DatabaseError{"duplicate migration version"};
     }
     const auto applied = impl_->applied();
+    for (const auto& [version, checksum] : applied) {
+        static_cast<void>(checksum);
+        if (std::ranges::none_of(files, [&version](const MigrationStatus& file) {
+                return file.version == version;
+            })) {
+            throw DatabaseError{"applied migration is missing locally: " + version};
+        }
+    }
     for (auto& file : files) {
         const auto existing = applied.find(file.version);
         file.applied = existing != applied.end();
