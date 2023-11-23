@@ -56,3 +56,19 @@ The repository has one committed milestone (Phase 0) and no configured Git remot
 | `docker build -f deploy/runtime/Dockerfile -t jazebeh-gateway:phase1-verification .` | Blocked fetching the Alpine package indexes. The packaged binary and full seven-container startup still require verification. |
 
 This review added no migration. Existing working-tree migrations V001–V005 cover schemas, identity/finance, messaging/integration, reporting/archive and financial functions. No production benchmark was run. The next gate is a clean pinned Alpine build, full Compose smoke test and hosted CI/review. Subsequent phase records should document their own prerequisites, migrations and test evidence.
+
+## Phases 1–3 consistency review — 2026-12-15
+
+Completed the local acceptance review for runtime, database, and tenant identity. Fixed macOS/POSIX process startup and shutdown portability, malformed request-ID handling, SQL placeholder rewriting inside comments and dollar-quoted bodies, detection of missing applied migrations, API-key scope listings, and unsafe SQL text in worker logs. Fixed integration regressions exposed by the same suite: Candoo status request serialization, ambiguous release-journal SQL, provider-response validation, and refund schedule test timing.
+
+| Verification | Result |
+|---|---|
+| `cmake --preset conan-release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -DBUILD_TESTING=ON -DJAZEBEH_ENABLE_DEPENDENCY_TESTS=ON` and `cmake --build --preset conan-release --parallel 4` | AppleClang 17 native release build passed with warnings as errors. |
+| `ctest --preset conan-release --output-on-failure` | All 43 tests passed, including every role, configuration/context, pool bounds/rollback, migration upgrade/lock/checksum/rollback, tenant isolation, key rotation/revocation/expiry/scopes, and full worker lifecycle. |
+| Changed C++ translation units with LLVM 23 `clang-tidy` and all changed C++ files with `clang-format --dry-run --Werror` | Passed. The repository wrapper scripts require Bash 4+ for `globstar`; direct tool invocation was used on macOS's Bash 3.2. |
+| `docker compose -f deploy/compose/development.yml build api` | Pinned Alpine/GCC 13.2.1 build passed with the committed Conan lockfile and warnings as errors. |
+| Container admin `migrate`, seven-role `up`, and `python3 scripts/dev/smoke.py` | V001–V006 applied; all seven roles became healthy; liveness/readiness/version/sample trace checks passed. |
+
+No migration was added and no benchmark is relevant to these phases. Existing V001–V006 remain unchanged. Phase 3 now exposes scopes in `api-key-list`, while plaintext credentials are returned only by create/rotate. Revocation, expiry, tenant disablement, sender isolation, provider binding, rate configuration, and operator/reason audit behavior are covered by real PostgreSQL/API integration tests.
+
+Remaining external gates are hosted GitHub Actions, required reviews, and `main` branch protection; this checkout has no hosted remote. Phase 4 prerequisites are the already-present wallet/ledger schema plus its own dedicated pricing, overflow, idempotency, reconciliation, and financial authorization review. Later-phase worker fixes listed above were necessary to keep the repository-wide verification suite green.
