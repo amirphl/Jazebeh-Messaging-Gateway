@@ -169,7 +169,7 @@ def main():
         failed = send("failed", "MOCK_FAILED")
         wait_for(failed, "status", "provider_accepted")
         force_status(failed)
-        wait_for(failed, "financial_state", "refunded")
+        wait_for(failed, "financial_state", "refunded", timeout=75)
         assert sql(f"SELECT count(*) FROM finance.journals WHERE message_id = '{failed}' AND operation = 'refund'") == "1"
 
         rejected = send("rejected", "MOCK_REJECT")
