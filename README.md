@@ -82,6 +82,50 @@ ctest --preset conan-release --output-on-failure
 
 For a fresh checkout, create the environment with `python -m venv .venv` and install the pinned Python tools with `.venv/bin/pip install -r requirements-dev.txt`. Conan supplies GoogleTest. Use the Alpine toolchain above to reproduce the CI compiler and LLVM checks.
 
+## Native dependencies on macOS
+
+Use a separate checkout from container builds because Conan's generated presets
+contain absolute paths. Install the pinned tools and create a local profile:
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements-dev.txt
+source .venv/bin/activate
+conan profile detect --name macos-jazebeh
+```
+
+If your network requires a proxy, configure it before installing dependencies.
+For example, replace the address below with your running proxy's address:
+
+```bash
+export HTTP_PROXY=http://127.0.0.1:12334
+export HTTPS_PROXY=http://127.0.0.1:12334
+```
+
+Then install the dependencies:
+
+```bash
+./scripts/dev/install-macos-dependencies.sh
+```
+
+The script runs the following Conan command with C++23 and the committed
+lockfile, building missing packages from source:
+
+```bash
+conan install . \
+  --profile:all=macos-jazebeh \
+  --settings:all=compiler.cppstd=23 \
+  --lockfile=conan.lock \
+  --build=missing
+```
+
+It warns if no
+HTTPS or all-protocol proxy is configured, but still attempts a direct
+connection. If Conan Center returns 403, check that your proxy is running and
+accessible; a proxy is not necessary on every network. The script does not
+check proxy connectivity. Dependency installation was verified on Intel macOS;
+the native gateway build itself has not yet been verified.
+
 ## Quality and security checks
 
 Run these commands in the development container after Conan install and CMake configure:
@@ -114,7 +158,22 @@ access. Obtain an updated base image from the developer whenever `conanfile.py`,
 Dockerfile changes. The base Dockerfile is for external image preparation only.
 The Compose service images are separate and must also be present locally.
 
-Start PostgreSQL, single-broker Kafka in KRaft mode, Redis, the deterministic Candoo mock, the OpenTelemetry Collector, and all application roles with one command:
+After the gateway image has been built, start the services and verify all roles
+and the sample request:
+
+```bash
+./scripts/dev/up.sh --no-build
+python3 scripts/dev/smoke.py
+```
+
+This starts PostgreSQL, single-broker Kafka in KRaft mode, Redis, the
+deterministic Candoo mock, the OpenTelemetry Collector, and all application
+roles. The smoke test checks liveness, readiness, versions, and a sample trace.
+`--no-build` omits Compose's `--build` option so an existing gateway image can
+be reused; Compose may still build a missing image. Service images missing from
+the local Docker cache may be pulled from their registries.
+
+Alternatively, start the stack and explicitly build the gateway image first:
 
 ```bash
 ./scripts/dev/up.sh
@@ -127,7 +186,7 @@ python3 scripts/dev/smoke.py
 ./scripts/dev/down.sh
 ```
 
-`./scripts/dev/reset.sh --dry-run` shows the destructive local-volume reset without running it. Use `./scripts/dev/up.sh --no-build` to reuse the existing gateway image.
+`./scripts/dev/reset.sh --dry-run` shows the destructive local-volume reset without running it.
 
 The API listens on `127.0.0.1:8080`. Outbox relay, submit worker, status worker, inbound sync worker, refund worker, and admin health listeners use ports 8081 through 8086 respectively. Every role supports `/health/live`, `/health/ready`, and `/version`. Readiness checks PostgreSQL, Kafka, and Redis; liveness does not depend on them. `GET /internal/runtime/sample` demonstrates explicit controller → application → dependency context propagation and returns a trace ID.
 
