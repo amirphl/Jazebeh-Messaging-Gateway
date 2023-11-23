@@ -41,6 +41,9 @@ The developer experience should provide:
 ./scripts/dev/up-dependencies.sh
 python3 scripts/dev/smoke.py
 
+# Native macOS Conan packages, after creating the macos-jazebeh profile
+./scripts/dev/install-macos-dependencies.sh
+
 # Migration command arrives with the Phase 2 database foundation.
 ```
 
