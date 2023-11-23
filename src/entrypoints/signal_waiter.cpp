@@ -19,18 +19,17 @@ SignalWaiter::~SignalWaiter() {
 }
 
 void SignalWaiter::start(std::function<void(int)> callback) {
-    worker_ = std::jthread{[this, callback = std::move(callback)] {
+    worker_ = std::thread{[this, callback = std::move(callback)] {
         while (running_.load()) {
-            timespec timeout{.tv_sec = 0, .tv_nsec = 100000000};
-            siginfo_t information{};
-            const auto result = sigtimedwait(&signals_, &information, &timeout);
-            if (result > 0) {
-                callback(result);
+            int signal = 0;
+            if (sigwait(&signals_, &signal) != 0) {
                 return;
             }
-            if (result < 0 && errno != EAGAIN && errno != EINTR) {
+            if (!running_.load()) {
                 return;
             }
+            callback(signal);
+            return;
         }
     }};
 }
@@ -38,6 +37,9 @@ void SignalWaiter::start(std::function<void(int)> callback) {
 void SignalWaiter::close() noexcept {
     running_.store(false);
     if (worker_.joinable()) {
+        // SIGTERM is blocked in this thread and consumed only by sigwait.
+        // NOLINTNEXTLINE(bugprone-bad-signal-to-kill-thread,cert-pos44-c)
+        static_cast<void>(pthread_kill(worker_.native_handle(), SIGTERM));
         worker_.join();
     }
 }
