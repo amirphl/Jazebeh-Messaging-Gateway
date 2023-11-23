@@ -101,8 +101,9 @@ int integer_query(const drogon::HttpRequestPtr& request, const std::string& name
 
 nlohmann::json report_filters(const drogon::HttpRequestPtr& request) {
     nlohmann::json filters;
-    for (const auto name : {"from", "to", "provider_id", "message_type", "sender_id", "status",
-                            "client_reference", "cursor", "granularity", "from_number"}) {
+    for (const auto* const name :
+         {"from", "to", "provider_id", "message_type", "sender_id", "status", "client_reference",
+          "cursor", "granularity", "from_number"}) {
         filters[name] = request->getParameter(name);
     }
     filters["limit"] = integer_query(request, "limit", 100);
@@ -135,13 +136,18 @@ HttpServer::HttpServer(config::Http config, Runtime& runtime, HealthService& hea
       sample_service_{health, logger, telemetry} {}
 
 OperationContext HttpServer::make_context(const drogon::HttpRequestPtr& request) const {
+    const auto safe_id = [](const std::string& value) {
+        return !value.empty() && value.size() <= 128 && config::redact(value) == value &&
+               std::ranges::none_of(value, [](const unsigned char character) {
+                   return character < 0x20U || character == 0x7fU;
+               });
+    };
     auto request_id = request->getHeader("x-request-id");
-    if (request_id.empty() || request_id.size() > 128 || config::redact(request_id) != request_id) {
+    if (!safe_id(request_id)) {
         request_id = generate_id();
     }
     auto correlation_id = request->getHeader("x-correlation-id");
-    if (correlation_id.empty() || correlation_id.size() > 128 ||
-        config::redact(correlation_id) != correlation_id) {
+    if (!safe_id(correlation_id)) {
         correlation_id = request_id;
     }
     return OperationContext{OperationContext::Options{
@@ -350,6 +356,8 @@ void HttpServer::register_protected(const std::string& path, const drogon::HttpM
                                     const std::string& scope, ProtectedHandler handler) {
     drogon::app().registerHandler(
         path,
+        // Drogon invokes this callback across its own exception boundary.
+        // NOLINTNEXTLINE(bugprone-exception-escape)
         [this, path, scope, handler = std::move(handler)](
             const drogon::HttpRequestPtr& request,
             std::function<void(const drogon::HttpResponsePtr&)>&& callback) {
