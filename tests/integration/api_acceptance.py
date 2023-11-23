@@ -178,6 +178,7 @@ def main():
         listing = admin_json("api-key-list", {"tenant_id": tenant})["items"]
         old = next(item for item in listing if item["api_key_id"] == full["api_key_id"])
         assert isinstance(old["last_used_at"], str)
+        assert set(old["scopes"]) == {"messages:send", "messages:read", "senders:read", "account:read"}
         rotated = admin_json("api-key-rotate", {"api_key_id": old["api_key_id"], "prefix": old["prefix"]})
         request(port, "GET", "/v1/account/balance", key=api_key, expected=401)
         api_key = rotated["api_key"]
