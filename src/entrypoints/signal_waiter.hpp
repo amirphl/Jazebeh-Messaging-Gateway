@@ -20,7 +20,7 @@ class SignalWaiter {
    private:
     sigset_t signals_;
     std::atomic<bool> running_{true};
-    std::jthread worker_;
+    std::thread worker_;
 };
 
 }  // namespace jazebeh
