@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <condition_variable>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <set>
@@ -107,15 +108,12 @@ struct CandooAdapter::Impl {
         if (global_result != CURLE_OK) {
             throw std::runtime_error{"cannot initialize libcurl"};
         }
-        client = curl_easy_init();
-        if (client == nullptr) {
-            throw std::runtime_error{"cannot initialize Candoo HTTP client"};
-        }
+        clients.reserve(static_cast<std::size_t>(config.max_in_flight_requests));
     }
 
     ~Impl() {
-        if (client != nullptr) {
-            curl_easy_cleanup(client);
+        for (auto* const available_client : clients) {
+            curl_easy_cleanup(available_client);
         }
     }
 
@@ -143,6 +141,31 @@ struct CandooAdapter::Impl {
         return Permit{*this};
     }
 
+    CURL* acquire_client() {
+        {
+            const std::lock_guard lock{mutex};
+            if (!clients.empty()) {
+                auto* const available = clients.back();
+                clients.pop_back();
+                return available;
+            }
+        }
+        auto* const created = curl_easy_init();
+        if (created == nullptr) {
+            throw std::runtime_error{"cannot initialize Candoo HTTP client"};
+        }
+        return created;
+    }
+
+    void release_client(CURL* const available) noexcept {
+        const std::lock_guard lock{mutex};
+        try {
+            clients.push_back(available);
+        } catch (const std::exception&) {
+            curl_easy_cleanup(available);
+        }
+    }
+
     HttpResult request(const OperationContext& context, drogon::HttpMethod method,
                        const std::string& path, const std::string& body, const bool rate_request) {
         if (!circuit.allow_request()) {
@@ -156,6 +179,9 @@ struct CandooAdapter::Impl {
             }
         }
         auto permit = acquire(context);
+        std::unique_ptr<CURL, std::function<void(CURL*)>> client_owner{
+            acquire_client(), [this](CURL* const available) { release_client(available); }};
+        auto* const client = client_owner.get();
         curl_easy_reset(client);
         curl_slist* headers = nullptr;
         headers = curl_slist_append(headers, "Content-Type: application/json");
@@ -210,7 +236,7 @@ struct CandooAdapter::Impl {
 
     config::Candoo config;
     RedisRateLimiter& rate_limiter;
-    CURL* client{nullptr};
+    std::vector<CURL*> clients;
     CircuitBreaker circuit;
     std::mutex mutex;
     std::condition_variable changed;
@@ -256,12 +282,20 @@ std::vector<ProviderSubmission> CandooAdapter::submit(
                            {"retryCount", message.provider_retry_count},
                            {"validityPeriod", message.validity_period_seconds}});
     }
-    const auto response =
-        impl_->request(context, drogon::Post, "/api/v3.0.1/send", request.dump(), false);
+    HttpResult response;
+    try {
+        response = impl_->request(context, drogon::Post, "/api/v3.0.1/send", request.dump(), false);
+    } catch (const ServiceError& error) {
+        if (error.code() == "provider_circuit_open" || error.code() == "rate_limiter_unavailable") {
+            return failure(ProviderOutcome::retryable_failure, error.code());
+        }
+        throw;
+    }
     if (!response.transport_ok) {
         return failure(ProviderOutcome::ambiguous, "response_lost");
     }
-    if (response.status == 429 || response.status == 408 || response.status >= 500) {
+    if (response.status == 401 || response.status == 403 || response.status == 429 ||
+        response.status == 408 || response.status >= 500) {
         return failure(ProviderOutcome::retryable_failure,
                        "http_" + std::to_string(response.status), response.status);
     }
