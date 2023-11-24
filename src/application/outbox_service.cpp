@@ -1,11 +1,12 @@
 #include "application/outbox_service.hpp"
 
 #include <string>
+#include <string_view>
 
 namespace jazebeh {
 namespace {
 
-std::string topic_for(const std::string& event_type) {
+std::string_view topic_for(const std::string_view event_type) {
     if (event_type == "message.submit.requested") {
         return "jazebeh.message.submit";
     }
@@ -40,7 +41,7 @@ int OutboxService::relay_once(const OperationContext& context, const std::string
         const auto id = row["id"].as<std::string>();
         const auto event_type = row["event_type"].as<std::string>();
         const auto attempts = row["attempts"].as<int>();
-        const auto succeeded = producer_.publish(context, topic_for(event_type),
+        const auto succeeded = producer_.publish(context, std::string{topic_for(event_type)},
                                                  row["partition_key"].as<std::string>(),
                                                  row["payload"].as<std::string>());
         auto update = database_.begin(context);
@@ -63,7 +64,7 @@ int OutboxService::relay_once(const OperationContext& context, const std::string
                                "payload) SELECT id, ?, 'kafka_delivery_exhausted', payload "
                                "FROM integration.outbox WHERE id = ? "
                                "ON CONFLICT DO NOTHING",
-                               topic_for(event_type), id);
+                               std::string{topic_for(event_type)}, id);
                 update.execute(
                     context,
                     "UPDATE integration.outbox SET dead_lettered_at = clock_timestamp(), "
@@ -78,6 +79,16 @@ int OutboxService::relay_once(const OperationContext& context, const std::string
         "INSERT INTO integration.worker_metrics(role, owner, metric, value_text) "
         "SELECT 'outbox-relay', ?, 'unpublished', count(*)::text FROM integration.outbox "
         "WHERE published_at IS NULL AND dead_lettered_at IS NULL "
+        "ON CONFLICT (role, metric) DO UPDATE SET owner = EXCLUDED.owner, "
+        "value_text = EXCLUDED.value_text, observed_at = clock_timestamp()",
+        owner));
+    static_cast<void>(database_.execute(
+        context,
+        "INSERT INTO integration.worker_metrics(role, owner, metric, value_text) "
+        "SELECT 'outbox-relay', ?, 'oldest_unpublished_age_seconds', "
+        "coalesce(floor(extract(epoch FROM clock_timestamp() - min(occurred_at)))::bigint, "
+        "0)::text "
+        "FROM integration.outbox WHERE published_at IS NULL AND dead_lettered_at IS NULL "
         "ON CONFLICT (role, metric) DO UPDATE SET owner = EXCLUDED.owner, "
         "value_text = EXCLUDED.value_text, observed_at = clock_timestamp()",
         owner));
