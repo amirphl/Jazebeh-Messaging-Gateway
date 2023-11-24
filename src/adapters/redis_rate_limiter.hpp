@@ -14,6 +14,7 @@ struct RateLimitResult {
     bool allowed{false};
     std::int64_t remaining{0};
     std::int64_t retry_after_seconds{0};
+    std::int64_t limit{0};
 };
 
 class RedisRateLimiter {
