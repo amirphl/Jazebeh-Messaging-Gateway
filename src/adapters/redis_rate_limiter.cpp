@@ -104,6 +104,7 @@ RateLimitResult RedisRateLimiter::consume(const OperationContext& context,
     context.throw_if_cancelled();
     std::vector<std::string> keys;
     std::vector<std::string> arguments;
+    std::int64_t limit = 0;
     for (const auto& bucket : buckets) {
         if (bucket.rate <= 0 || bucket.burst <= 0 || bucket.cost <= 0 ||
             bucket.cost > bucket.burst) {
@@ -111,6 +112,7 @@ RateLimitResult RedisRateLimiter::consume(const OperationContext& context,
                                "rate limit configuration cannot admit request"};
         }
         keys.push_back("jazebeh:rate:" + bucket.name);
+        limit = limit == 0 ? bucket.burst : std::min<std::int64_t>(limit, bucket.burst);
         const auto ttl = std::max<std::int64_t>(
             1000,
             ((static_cast<std::int64_t>(bucket.burst) * 2000) + bucket.rate - 1) / bucket.rate);
@@ -127,9 +129,11 @@ RateLimitResult RedisRateLimiter::consume(const OperationContext& context,
                                "rate limiter returned an invalid result"};
         }
         context.throw_if_cancelled();
-        return RateLimitResult{.allowed = result[0] == 1,
-                               .remaining = static_cast<std::int64_t>(result[1]),
-                               .retry_after_seconds = static_cast<std::int64_t>(result[2])};
+        return RateLimitResult{
+            .allowed = result[0] == 1,
+            .remaining = static_cast<std::int64_t>(result[1]),
+            .retry_after_seconds = (static_cast<std::int64_t>(result[2]) + 999) / 1000,
+            .limit = limit};
     } catch (const ServiceError&) {
         throw;
     } catch (const std::exception&) {
