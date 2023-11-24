@@ -42,7 +42,7 @@ int HousekeepingService::recover_once(const OperationContext& context, const std
                             row["id"].as<std::string>(), row["tenant_id"].as<std::string>(),
                             "submission_unknown", context.correlation_id());
     }
-    for (const auto parent : {"messages", "attempts", "status_observations"}) {
+    for (const auto* const parent : {"messages", "attempts", "status_observations"}) {
         for (int offset = 0; offset < 3; ++offset) {
             transaction.execute(context,
                                 "SELECT messaging.ensure_monthly_partition(?, "
@@ -58,6 +58,16 @@ int HousekeepingService::recover_once(const OperationContext& context, const std
                         "ON CONFLICT (role, metric) DO UPDATE SET owner = EXCLUDED.owner, "
                         "value_text = EXCLUDED.value_text, observed_at = clock_timestamp()",
                         owner);
+    transaction.execute(
+        context,
+        "INSERT INTO integration.worker_metrics(role, owner, metric, value_text) "
+        "SELECT 'recovery', ?, 'oldest_queued_age_seconds', "
+        "coalesce(floor(extract(epoch FROM clock_timestamp() - min(accepted_at)))::bigint, "
+        "0)::text "
+        "FROM messaging.messages WHERE status IN ('accepted', 'queued', 'submitting') "
+        "ON CONFLICT (role, metric) DO UPDATE SET owner = EXCLUDED.owner, "
+        "value_text = EXCLUDED.value_text, observed_at = clock_timestamp()",
+        owner);
     transaction.commit(context);
     return static_cast<int>(ambiguous.size());
 }
