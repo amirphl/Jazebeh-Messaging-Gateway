@@ -52,6 +52,9 @@ PriceQuote DeterministicPricingPolicy::quote(SqlTransaction& transaction,
                                              const PricingInput& input) const {
     static_cast<void>(transaction);
     static_cast<void>(context);
+    if (input.segment_count <= 0) {
+        throw ServiceError{422, "invalid_pricing_input", "segment count must be positive"};
+    }
     return PriceQuote{.amount_toman = checked_multiply(amount_per_segment_,
                                                        static_cast<Toman>(input.segment_count)),
                       .rule_id = "deterministic-test",
