@@ -133,8 +133,16 @@ class CandooHandler(BaseHTTPRequestHandler):
                                 "status": "ACCEPTED", "statusCode": 200})
         if any(str(message.get("body", "")) == "MOCK_MISSING" for message in messages):
             results = results[1:]
+        if any(str(message.get("body", "")) == "MOCK_MALFORMED" for message in messages):
+            results[-1].pop("status", None)
         results.reverse()
         bodies = {str(message.get("body", "")) for message in messages}
+        if "MOCK_UNPARSEABLE" in bodies:
+            self.send_response(200)
+            self.send_header("Content-Length", "1")
+            self.end_headers()
+            self.wfile.write(b"{")
+            return
         if "MOCK_LOSS" in bodies:
             self.close_connection = True
             return
