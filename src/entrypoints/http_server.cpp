@@ -391,10 +391,14 @@ void HttpServer::register_protected(const std::string& path, const drogon::HttpM
                         response = problem_response(429, "rate_limit_exceeded",
                                                     "request rate limit exceeded", context,
                                                     limit.retry_after_seconds);
+                        response->addHeader("X-RateLimit-Limit", std::to_string(limit.limit));
+                        response->addHeader("X-RateLimit-Remaining",
+                                            std::to_string(limit.remaining));
                     } else {
                         auto span = telemetry_.start_span(context, "http." + path);
                         auto result = handler(context, request);
                         response = json_response(result.body, result.status, &context);
+                        response->addHeader("X-RateLimit-Limit", std::to_string(limit.limit));
                         response->addHeader("X-RateLimit-Remaining",
                                             std::to_string(limit.remaining));
                     }
@@ -501,6 +505,24 @@ void HttpServer::run() {
     if (runtime_.stopping()) {
         return;
     }
+    drogon::app().setCustomErrorHandler([this](const drogon::HttpStatusCode status) {
+        auto context = OperationContext::create(
+            std::chrono::milliseconds{config_.request_timeout_ms}, runtime_.stop_token());
+        const auto numeric = static_cast<int>(status);
+        const auto* const code = [numeric] {
+            switch (numeric) {
+                case 413:
+                    return "payload_too_large";
+                case 404:
+                    return "not_found";
+                case 405:
+                    return "method_not_allowed";
+                default:
+                    return "http_error";
+            }
+        }();
+        return problem_response(numeric, code, std::string{title_for_status(numeric)}, context);
+    });
     register_health_handlers();
     register_sample_handler();
     if (customer_api_enabled_) {
