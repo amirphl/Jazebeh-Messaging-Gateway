@@ -47,7 +47,8 @@ nlohmann::json FinanceService::balance(const OperationContext& context,
     const auto result = database_.execute(
         context,
         "SELECT t.id, coalesce(w.available_toman, 0) AS available, "
-        "coalesce(w.reserved_toman, 0) AS reserved, clock_timestamp()::text AS as_of "
+        "coalesce(w.reserved_toman, 0) AS reserved, integration.rfc3339(clock_timestamp()) AS "
+        "as_of "
         "FROM identity.tenants t LEFT JOIN finance.wallets w ON w.tenant_id = t.id WHERE t.id = ?",
         tenant_id);
     if (result.empty()) {
@@ -78,10 +79,10 @@ nlohmann::json FinanceService::ledger(const OperationContext& context, const std
             throw ServiceError{400, "invalid_cursor", "ledger cursor is invalid"};
         }
     }
-    const auto cursor_id = after_id.empty() ? generate_uuid() : after_id;
     const auto result = database_.execute(
         context,
-        "SELECT e.id, e.journal_id, j.operation, j.reference, j.created_at::text, "
+        "SELECT e.id, e.journal_id, j.operation, j.reference, integration.rfc3339(j.created_at) AS "
+        "created_at, "
         "a.kind, CASE WHEN e.debit_toman > 0 THEN e.debit_toman ELSE -e.credit_toman END AS amount "
         "FROM finance.entries e JOIN finance.journals j ON j.id = e.journal_id "
         "JOIN finance.accounts a ON a.id = e.account_id "
@@ -170,8 +171,8 @@ nlohmann::json FinanceService::reconcile(const OperationContext& context) const 
     }
     const auto journals = database_.execute(
         context,
-        "SELECT j.id FROM finance.journals j JOIN finance.entries e ON e.journal_id = j.id "
-        "GROUP BY j.id HAVING sum(e.debit_toman) <> sum(e.credit_toman)");
+        "SELECT j.id FROM finance.journals j LEFT JOIN finance.entries e ON e.journal_id = j.id "
+        "GROUP BY j.id HAVING count(e.id) = 0 OR sum(e.debit_toman) <> sum(e.credit_toman)");
     for (const auto& row : journals) {
         discrepancies.push_back(
             {{"type", "unbalanced_journal"}, {"journal_id", row["id"].as<std::string>()}});
@@ -245,6 +246,9 @@ nlohmann::json FinanceService::execute_admin(const OperationContext& context,
         const auto effective_to = text_field(input, "effective_to", false);
         const auto breakdown = input.value("breakdown", nlohmann::json::object());
         auto transaction = database_.begin(context);
+        transaction.execute(context, "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
+                            tenant_id + "\x1f" + provider_id + "\x1f" + message_type + "\x1f" +
+                                sender_id + "\x1f" + encoding);
         const auto overlap = transaction.execute(
             context,
             "SELECT id FROM finance.pricing_rules WHERE tenant_id = ? AND provider_id = ? "
