@@ -1,8 +1,14 @@
 #include <gtest/gtest.h>
 
+#include <barrier>
 #include <chrono>
+#include <future>
+#include <limits>
 
 #include "adapters/postgresql.hpp"
+#include "adapters/redis_rate_limiter.hpp"
+#include "application/service_error.hpp"
+#include "ports/pricing_policy.hpp"
 
 namespace jazebeh {
 namespace {
@@ -32,6 +38,63 @@ TEST(DatabasePool, AppliesSessionLimitsBoundsContentionAndRollsBack) {
     const auto check = database.execute(
         context, "SELECT to_regclass('pg_temp.gateway_pool_rollback_test') IS NULL");
     EXPECT_TRUE(check[0][0].as<bool>());
+}
+
+TEST(DatabasePool, DeterministicPricingValidatesSegmentsAndUsesCheckedArithmetic) {
+    config::Database config;
+    config.port = 15432;
+    Database database{config, Role::admin, 1};
+    auto context = OperationContext::create(10s);
+    auto transaction = database.begin(context);
+    DeterministicPricingPolicy pricing{25};
+    PricingInput input;
+    input.segment_count = 3;
+    const auto quote = pricing.quote(transaction, context, input);
+    EXPECT_EQ(quote.amount_toman, 75);
+    EXPECT_EQ(quote.rule_version, "test-v1");
+    EXPECT_EQ(quote.breakdown["segment_count"], 3);
+    input.segment_count = 0;
+    EXPECT_THROW(static_cast<void>(pricing.quote(transaction, context, input)), ServiceError);
+    input.segment_count = 3;
+    const DeterministicPricingPolicy overflowing{std::numeric_limits<Toman>::max()};
+    EXPECT_THROW(static_cast<void>(overflowing.quote(transaction, context, input)),
+                 std::overflow_error);
+    transaction.rollback();
+}
+
+TEST(DatabasePool, ProviderLimitsAreAtomicAcrossIndependentClients) {
+    config::Redis redis;
+    redis.port = 16379;
+    redis.command_timeout_ms = 500;
+    config::Candoo provider;
+    provider.max_messages_per_second = 100;
+    RedisRateLimiter first{redis, config::RateLimit{}, provider};
+    RedisRateLimiter second{redis, config::RateLimit{}, provider};
+    std::barrier ready{3};
+    const auto consume = [&ready](RedisRateLimiter& limiter) {
+        const auto context = OperationContext::create(10s);
+        ready.arrive_and_wait();
+        return limiter.consume_provider(context, 60).allowed;
+    };
+    auto left = std::async(std::launch::async, consume, std::ref(first));
+    auto right = std::async(std::launch::async, consume, std::ref(second));
+    ready.arrive_and_wait();
+    EXPECT_NE(left.get(), right.get());
+
+    config::Candoo requests;
+    requests.max_messages_per_second = 100;
+    requests.max_requests_per_second = 1;
+    RedisRateLimiter request_first{redis, config::RateLimit{}, requests};
+    RedisRateLimiter request_second{redis, config::RateLimit{}, requests};
+    const auto consume_request = [&ready](RedisRateLimiter& limiter) {
+        const auto context = OperationContext::create(10s);
+        ready.arrive_and_wait();
+        return limiter.consume_provider_request(context).allowed;
+    };
+    left = std::async(std::launch::async, consume_request, std::ref(request_first));
+    right = std::async(std::launch::async, consume_request, std::ref(request_second));
+    ready.arrive_and_wait();
+    EXPECT_NE(left.get(), right.get());
 }
 }  // namespace
 }  // namespace jazebeh
