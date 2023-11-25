@@ -1,2 +1,4 @@
 conan==2.35.0
 pip-audit==2.9.0
+PyYAML==6.0.3
+openapi-spec-validator==0.7.2
