@@ -1,4 +1,4 @@
-openapi: 3.2.1
+openapi: 3.1.0
 info:
   title: Jazebeh Messaging Gateway API
   version: 1.0.0
@@ -69,6 +69,10 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/XRateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/XRateLimitRemaining'
           content:
             application/json:
               schema:
@@ -124,6 +128,10 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/XRateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/XRateLimitRemaining'
           content:
             application/json:
               schema:
@@ -160,6 +168,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
         '500': {$ref: '#/components/responses/InternalError'}
   /messages/lookup:
     post:
@@ -185,6 +194,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
         '500': {$ref: '#/components/responses/InternalError'}
   /senders:
     get:
@@ -203,6 +213,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
         '500': {$ref: '#/components/responses/InternalError'}
   /account/balance:
     get:
@@ -221,6 +232,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
         '500': {$ref: '#/components/responses/InternalError'}
   /account/ledger:
     get:
@@ -229,12 +241,6 @@ paths:
       summary: List wallet ledger entries
       x-required-scopes: [account:read]
       parameters:
-        - name: from
-          in: query
-          schema: {type: string, format: date-time}
-        - name: to
-          in: query
-          schema: {type: string, format: date-time}
         - name: cursor
           in: query
           schema: {type: string}
@@ -252,6 +258,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
         '500': {$ref: '#/components/responses/InternalError'}
   /reports/messages:
     get:
@@ -308,6 +315,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
         '500': {$ref: '#/components/responses/InternalError'}
   /reports/summary:
     get:
@@ -354,6 +362,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
         '500': {$ref: '#/components/responses/InternalError'}
   /inbound-messages:
     get:
@@ -394,6 +403,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
         '500': {$ref: '#/components/responses/InternalError'}
 components:
   securitySchemes:
@@ -425,6 +435,12 @@ components:
     RetryAfter:
       description: Seconds to wait before retrying.
       schema: {type: integer, minimum: 1}
+    XRateLimitLimit:
+      description: Effective request burst capacity across the enforced key and IP buckets.
+      schema: {type: integer, minimum: 1}
+    XRateLimitRemaining:
+      description: Requests remaining in the most constrained bucket.
+      schema: {type: integer, minimum: 0}
   responses:
     BadRequest:
       description: Malformed request or invalid parameter.
@@ -445,8 +461,7 @@ components:
       description: Idempotency key reused with a different payload or duplicate client message ID.
       content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}
     PayloadTooLarge:
-      description: Request body exceeds configured maximum.
-      content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}
+      description: Request body exceeds the configured maximum. The HTTP parser may return an empty response.
     Unprocessable:
       description: Semantically invalid request or unsupported provider capability.
       content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}
@@ -454,6 +469,8 @@ components:
       description: Per-key or per-IP request rate limit exceeded.
       headers:
         Retry-After: {$ref: '#/components/headers/RetryAfter'}
+        X-RateLimit-Limit: {$ref: '#/components/headers/XRateLimitLimit'}
+        X-RateLimit-Remaining: {$ref: '#/components/headers/XRateLimitRemaining'}
       content: {application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}}
     Unavailable:
       description: Safe acceptance is unavailable (for example database or Redis rate limiter unavailable, or admission control closed).
@@ -486,11 +503,13 @@ components:
           minimum: 0
           maximum: 10
           description: Provider-side delivery retry count; not Jazebeh HTTP retry count.
+          default: 0
         validity_period_seconds:
           type: integer
           minimum: 0
           maximum: 172800
           description: Provider message validity in seconds; zero/omitted uses provider default.
+          default: 0
     SendMessageRequest:
       type: object
       additionalProperties: false
@@ -502,9 +521,16 @@ components:
           type: string
           pattern: '^(\+?98)9[0-9]{9}$'
           description: Iranian mobile number in 98 country-code form, with optional leading plus; Jazebeh normalizes it for the provider.
-        body: {type: string, minLength: 1, maxLength: 900}
-        message_type: {$ref: '#/components/schemas/MessageType'}
-        client_reference: {type: string, maxLength: 128}
+        body:
+          type: string
+          minLength: 1
+          maxLength: 900
+          description: UTF-8 SMS body; at most 900 Unicode code points and 3600 encoded bytes.
+        message_type:
+          allOf:
+            - $ref: '#/components/schemas/MessageType'
+          default: standard
+        client_reference: {type: string, minLength: 1, maxLength: 128}
         delivery_options: {$ref: '#/components/schemas/DeliveryOptions'}
     SendMessageBatchRequest:
       type: object
