@@ -7,6 +7,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -20,8 +21,11 @@ def run(command, environment=None, expected=0, timeout=45):
     return result
 
 
-def request(port, method, path, document=None, key=None, idempotency=None, expected=200):
+def request(port, method, path, document=None, key=None, idempotency=None, expected=200,
+            extra_headers=None):
     headers = {"Content-Type": "application/json"}
+    if extra_headers:
+        headers.update(extra_headers)
     if key:
         headers["X-API-Key"] = key
     if idempotency:
@@ -67,6 +71,10 @@ def main():
                               "--reason", "API acceptance verification", "--input", str(payload)], base_env, expected=expected)
         return json.loads(result.stdout) if expected == 0 else None
 
+    def sql(query):
+        return run(["psql", "-h", "127.0.0.1", "-p", "15432", "-U", "jazebeh_app", "-d", database,
+                    "-v", "ON_ERROR_STOP=1", "-Atc", query]).stdout.strip()
+
     def create_tenant(name, balance):
         tenant = admin_json("tenant-create", {"name": name})["tenant_id"]
         admin_json("provider-bind", {"tenant_id": tenant, "provider_id": "candoo"})
@@ -93,6 +101,13 @@ def main():
         full = create_key(tenant, "full", ["messages:send", "messages:read", "senders:read", "account:read"])
         send_only = create_key(tenant, "send-only", ["messages:send"])
         other_key = create_key(other, "other", ["messages:read"])["api_key"]
+        unpriced = admin_json("tenant-create", {"name": "unpriced-tenant"})["tenant_id"]
+        admin_json("provider-bind", {"tenant_id": unpriced, "provider_id": "candoo"})
+        unpriced_sender = admin_json("sender-upsert", {"provider_number": "982100008888", "label": "Unpriced sender"})
+        admin_json("sender-assign", {"tenant_id": unpriced, "sender_id": unpriced_sender["sender_id"]})
+        admin_json("wallet-top-up", {"tenant_id": unpriced, "amount_toman": 1000,
+                                     "external_reference": "unpriced-initial", "confirm": True})
+        unpriced_key = create_key(unpriced, "unpriced", ["messages:send"])["api_key"]
         api_key = full["api_key"]
 
         with socket.socket() as sock:
@@ -125,6 +140,10 @@ def main():
         message = {"client_message_id": "api-single-1", "sender_id": sender["sender_id"],
                    "recipient": "+989121234567", "body": "API acceptance test", "message_type": "otp"}
         idem = "api-idempotency-0001"
+        request(port, "POST", "/v1/messages", dict(message, sender_id=unpriced_sender["sender_id"]),
+                unpriced_key, "unpriced-idem-001", expected=422)
+        assert sql(f"SELECT count(*) FROM messaging.messages WHERE tenant_id = '{unpriced}'") == "0"
+        assert sql(f"SELECT count(*) FROM finance.journals WHERE tenant_id = '{unpriced}' AND operation = 'reservation'") == "0"
         first = request(port, "POST", "/v1/messages", message, api_key, idem, 202)[1]
         replay = request(port, "POST", "/v1/messages", message, api_key, idem, 202)[1]
         assert first == replay
@@ -139,6 +158,13 @@ def main():
         assert detail["status"] == "accepted" and detail["reserved_amount_toman"] == 25
         balance = request(port, "GET", "/v1/account/balance", key=api_key)[1]
         assert balance["available_amount_toman"] == 75 and balance["reserved_amount_toman"] == 25
+        assert "T" in balance["as_of"] and balance["as_of"].endswith("Z")
+        unauthorized = request(port, "GET", "/v1/account/balance", key="invalid", expected=401)
+        assert unauthorized[2]["Content-Type"].startswith("application/problem+json")
+        assert unauthorized[2]["X-Request-Id"]
+        oversized = request(port, "POST", "/v1/messages", dict(message, body="x" * 1048577),
+                            api_key, "oversized-idem-001", expected=413)
+        assert oversized[1] is None
 
         batch = {"messages": [
             dict(message, client_message_id="api-batch-1"),
@@ -167,12 +193,64 @@ def main():
         request(port, "GET", "/openapi-v1.yaml")
         request(port, "GET", "/docs")
 
+        snapshot_before = sql(f"SELECT pricing_rule_version || '/' || reserved_toman || '/' || pricing_breakdown::text FROM messaging.messages WHERE id = '{message_id}'")
+        sql(f"UPDATE finance.pricing_rules SET amount_per_segment_toman = 30, rule_version = 'api-test-v2', breakdown = '{{\"revision\":2}}' WHERE tenant_id = '{tenant}'")
+        snapshot_after = sql(f"SELECT pricing_rule_version || '/' || reserved_toman || '/' || pricing_breakdown::text FROM messaging.messages WHERE id = '{message_id}'")
+        assert snapshot_after == snapshot_before == "api-test-v1/25/{}"
+        request(port, "POST", "/v1/messages", dict(message, client_message_id="api-repriced-1"),
+                api_key, "api-repriced-idem-001", expected=402)
+        assert sql(f"SELECT count(*) FROM messaging.message_registry WHERE tenant_id = '{tenant}' AND client_message_id = 'api-repriced-1'") == "0"
+
         process.kill()
         process.wait(timeout=5)
         processes.remove(process)
         process = start_api()
         after_crash = request(port, "POST", "/v1/messages", message, api_key, idem, 202)[1]
         assert after_crash == first
+        assert sql(f"SELECT count(*) FROM messaging.messages WHERE id = '{message_id}'") == "1"
+        assert sql(f"SELECT count(*) FROM integration.outbox WHERE aggregate_id = '{message_id}'") == "1"
+        assert sql(f"SELECT count(*) FROM finance.message_allocations WHERE message_id = '{message_id}'") == "1"
+        assert sql("SELECT count(*) FROM provider.attempts") == "0"
+
+        lock = subprocess.Popen(["psql", "-qAt", "-h", "127.0.0.1", "-p", "15432", "-U", "jazebeh_app",
+                                 "-d", database, "-v", "ON_ERROR_STOP=1"], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        lock.stdin.write("BEGIN;\n")
+        lock.stdin.write(f"SELECT available_toman FROM finance.wallets WHERE tenant_id = '{tenant}' FOR UPDATE;\n")
+        lock.stdin.flush()
+        interrupted_result = []
+
+        def interrupted_acceptance():
+            try:
+                request(port, "POST", "/v1/messages", dict(message, client_message_id="api-before-commit"),
+                        api_key, "before-commit-idem", 202)
+            except Exception as error:
+                interrupted_result.append(error)
+
+        blocked_request = threading.Thread(target=interrupted_acceptance)
+        blocked_request.start()
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            waiting = sql("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                          "AND wait_event_type = 'Lock' AND query LIKE 'SELECT finance.post_journal%'")
+            if waiting != "0":
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError("acceptance did not reach the locked wallet operation")
+        process.kill()
+        process.wait(timeout=5)
+        processes.remove(process)
+        lock.stdin.write("ROLLBACK;\n\\q\n")
+        lock.stdin.flush()
+        lock.communicate(timeout=5)
+        blocked_request.join(timeout=5)
+        assert interrupted_result
+        assert sql(f"SELECT count(*) FROM messaging.message_registry WHERE tenant_id = '{tenant}' AND client_message_id = 'api-before-commit'") == "0"
+        assert sql(f"SELECT count(*) FROM messaging.idempotency_requests WHERE tenant_id = '{tenant}' AND key = 'before-commit-idem'") == "0"
+        assert sql(f"SELECT count(*) FROM finance.journals WHERE tenant_id = '{tenant}' AND operation = 'reservation' AND reference = 'before-commit-idem'") == "0"
+        assert sql("SELECT count(*) FROM integration.outbox") == "3"
+        process = start_api()
 
         # Rotate one credential while a second credential for the tenant remains live.
         listing = admin_json("api-key-list", {"tenant_id": tenant})["items"]
@@ -205,11 +283,51 @@ def main():
         admin_json("tenant-disable", {"tenant_id": other})
         request(port, "GET", f"/v1/messages/{message_id}", key=other_key, expected=401)
 
+        second_account_key = create_key(tenant, "second-account", ["account:read"])["api_key"]
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            second_port = sock.getsockname()[1]
+        second_env = dict(api_env, JAZEBEH__HTTP__PORT=str(second_port))
+        second_process = start_api(second_env)
         admin_json("rate-limit-configure", {"api_key_id": full["api_key_id"],
                                              "requests_per_second": 1, "burst": 1})
         time.sleep(1.1)
-        request(port, "GET", "/v1/account/balance", key=api_key)
-        request(port, "GET", "/v1/account/balance", key=api_key, expected=429)
+        first_limited = request(port, "GET", "/v1/account/balance", key=api_key)
+        assert first_limited[2]["X-RateLimit-Limit"] == "1"
+        assert first_limited[2]["X-RateLimit-Remaining"] == "0"
+        cross_process = request(second_port, "GET", "/v1/account/balance", key=api_key, expected=429)
+        assert cross_process[2]["Retry-After"] == "1", dict(cross_process[2])
+        assert cross_process[2]["X-RateLimit-Limit"] == "1"
+        assert cross_process[2]["X-RateLimit-Remaining"] == "0"
+
+        admin_json("rate-limit-configure", {"api_key_id": full["api_key_id"],
+                                             "requests_per_second": 1000, "burst": 1000})
+        admin_json("rate-limit-configure", {"requests_per_second": 1, "burst": 1})
+        time.sleep(1.1)
+        request(port, "GET", "/v1/account/balance", key=api_key,
+                extra_headers={"X-Forwarded-For": "203.0.113.10"})
+        request(second_port, "GET", "/v1/account/balance", key=second_account_key, expected=429,
+                extra_headers={"X-Forwarded-For": "203.0.113.20"})
+
+        for running in (process, second_process):
+            running.send_signal(signal.SIGTERM)
+            running.communicate(timeout=10)
+            processes.remove(running)
+        api_env["JAZEBEH__HTTP__TRUSTED_PROXIES"] = "127.0.0.1"
+        second_env["JAZEBEH__HTTP__TRUSTED_PROXIES"] = "127.0.0.1"
+        process = start_api()
+        second_process = start_api(second_env)
+        time.sleep(1.1)
+        request(port, "GET", "/v1/account/balance", key=api_key,
+                extra_headers={"X-Forwarded-For": "203.0.113.10"})
+        request(second_port, "GET", "/v1/account/balance", key=second_account_key,
+                extra_headers={"X-Forwarded-For": "203.0.113.20"})
+        request(second_port, "GET", "/v1/account/balance", key=second_account_key, expected=429,
+                extra_headers={"X-Forwarded-For": "203.0.113.10"})
+        second_process.send_signal(signal.SIGTERM)
+        second_process.communicate(timeout=10)
+        processes.remove(second_process)
+        admin_json("rate-limit-configure", {"requests_per_second": 1000, "burst": 1000})
 
         process.send_signal(signal.SIGTERM)
         process.communicate(timeout=10)
