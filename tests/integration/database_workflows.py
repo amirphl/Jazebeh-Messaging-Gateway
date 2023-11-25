@@ -21,7 +21,7 @@ def run(command, environment=None, expected=0, timeout=45):
 
 def psql(database, query, expected=0):
     return run(
-        ["psql", "-h", "127.0.0.1", "-p", "15432", "-U", "jazebeh_app", "-d", database,
+        ["psql", "-q", "-h", "127.0.0.1", "-p", "15432", "-U", "jazebeh_app", "-d", database,
          "-v", "ON_ERROR_STOP=1", "-Atc", query],
         expected=expected,
     )
@@ -124,6 +124,19 @@ def main():
             "amount_toman": 25, "rule_version": "integration-v1",
             "effective_from": "2020-01-01T00:00:00Z", "breakdown": {"purpose": "integration-test"},
         })
+        race_tenant = admin_json("tenant-create", {"name": "Pricing race tenant"})["tenant_id"]
+        race_input = work / "pricing-race.json"
+        race_input.write_text(json.dumps({
+            "tenant_id": race_tenant, "provider_id": "candoo", "encoding": "any",
+            "amount_toman": 30, "rule_version": "race-v1", "effective_from": "2020-01-01T00:00:00Z",
+        }))
+        race_command = admin + ["--command", "pricing-rule-create", "--operator", "integration",
+                                "--reason", "concurrent rule creation", "--input", str(race_input)]
+        racers = [subprocess.Popen(race_command, env=environment, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True) for _ in range(2)]
+        race_results = [racer.communicate(timeout=30) for racer in racers]
+        assert sorted(racer.returncode for racer in racers) == [0, 2], race_results
+        assert psql(database, f"SELECT count(*) FROM finance.pricing_rules WHERE tenant_id = '{race_tenant}'").stdout.strip() == "1"
         top_up = {"tenant_id": tenant_id, "amount_toman": 10000,
                   "external_reference": "integration-top-up-1", "confirm": True}
         first_top_up = admin_json("wallet-top-up", top_up)
@@ -131,10 +144,81 @@ def main():
         assert first_top_up["available_amount_toman"] == 10000
         assert second_top_up["available_amount_toman"] == 10000
         assert second_top_up["idempotent_replay"] is True
+        unconfirmed = work / "unconfirmed.json"
+        unconfirmed.write_text(json.dumps(dict(top_up, confirm=False)))
+        run(admin + ["--command", "wallet-top-up", "--operator", "integration",
+                     "--reason", "confirmation required", "--input", str(unconfirmed)], environment,
+            expected=2)
+        conflict = work / "conflict.json"
+        conflict.write_text(json.dumps(dict(top_up, amount_toman=10001)))
+        run(admin + ["--command", "wallet-top-up", "--operator", "integration",
+                     "--reason", "idempotency conflict", "--input", str(conflict)], environment,
+            expected=2)
+        assert psql(database, f"SELECT count(*) FROM finance.wallets WHERE tenant_id = '{tenant_id}'").stdout.strip() == "1"
+        assert psql(database, f"SELECT count(*) FROM finance.accounts WHERE tenant_id = '{tenant_id}'").stdout.strip() == "3"
+        assert psql(database, "SELECT count(*) FROM (SELECT j.id FROM finance.journals j JOIN finance.entries e ON e.journal_id = j.id GROUP BY j.id HAVING sum(e.debit_toman) <> sum(e.credit_toman)) bad").stdout.strip() == "0"
+
+        financial_tenant = admin_json("tenant-create", {"name": "Financial operation tenant"})["tenant_id"]
+        financial_top_up = {"tenant_id": financial_tenant, "amount_toman": 1000,
+                            "external_reference": "financial-operations-top-up", "confirm": True}
+        admin_json("wallet-top-up", financial_top_up)
+
+        def post(operation, reference, available, reserved, message="NULL", expected=0):
+            query = (f"SELECT finance.post_journal('{financial_tenant}', '{operation}', '{reference}', "
+                     f"{available}, {reserved}, '{{}}', {message})")
+            return psql(database, query, expected=expected)
+
+        # Operation-specific amounts are part of the ledger invariant.
+        registry_id = psql(database, f"INSERT INTO messaging.message_registry(id, tenant_id, client_message_id, accepted_at) VALUES (gen_random_uuid(),'{financial_tenant}', 'financial-operation-message', clock_timestamp()) RETURNING id").stdout.strip()
+        post("top_up", "invalid-reserved-top-up", 0, 1, expected=1)
+        post("reservation", "invalid-unbacked-reservation", -1, 0, expected=1)
+        post("settlement", "invalid-settlement", 1, -1,
+             message=f"'{registry_id}'", expected=1)
+
+        reservation = post("reservation", "financial-reservation", -400, 400).stdout.strip()
+        assert post("reservation", "financial-reservation", -400, 400).stdout.strip() == reservation
+        post("reservation", "financial-reservation", -401, 401, expected=1)
+        settlement = post("settlement", "financial-settlement", 0, -100,
+                          message=f"'{registry_id}'").stdout.strip()
+        assert post("settlement", "financial-settlement", 0, -100,
+                    message=f"'{registry_id}'").stdout.strip() == settlement
+        release = post("release", "financial-release", 100, -100,
+                       message=f"'{registry_id}'").stdout.strip()
+        assert post("release", "financial-release", 100, -100,
+                    message=f"'{registry_id}'").stdout.strip() == release
+        refund = post("refund", "financial-refund", 100, -100,
+                      message=f"'{registry_id}'").stdout.strip()
+        assert post("refund", "financial-refund", 100, -100,
+                    message=f"'{registry_id}'").stdout.strip() == refund
+        post("settlement", "financial-final-settlement", 0, -100,
+             message=f"'{registry_id}'")
+        balances = admin_json("finance-reconcile", {})
+        assert balances["healthy"] is True
+        projection = psql(database, f"SELECT available_toman || '/' || reserved_toman FROM finance.wallets WHERE tenant_id = '{financial_tenant}'").stdout.strip()
+        assert projection == "800/0"
+        derived = psql(database, f"SELECT coalesce(sum(CASE WHEN a.kind = 'available' THEN e.debit_toman-e.credit_toman ELSE 0 END), 0) || '/' || coalesce(sum(CASE WHEN a.kind = 'reserved' THEN e.debit_toman-e.credit_toman ELSE 0 END), 0) FROM finance.accounts a JOIN finance.entries e ON e.account_id=a.id WHERE a.tenant_id='{financial_tenant}'").stdout.strip()
+        assert derived == projection
+
+        overflow_tenant = admin_json("tenant-create", {"name": "Overflow tenant"})["tenant_id"]
+        maximum = 9223372036854775807
+        admin_json("wallet-top-up", {"tenant_id": overflow_tenant, "amount_toman": maximum,
+                                     "external_reference": "overflow-max", "confirm": True})
+        overflow_input = work / "overflow.json"
+        overflow_input.write_text(json.dumps({"tenant_id": overflow_tenant, "amount_toman": 1,
+                                               "external_reference": "overflow-one", "confirm": True}))
+        run(admin + ["--command", "wallet-top-up", "--operator", "integration",
+                     "--reason", "overflow must be rejected", "--input", str(overflow_input)], environment,
+            expected=2)
+        assert psql(database, f"SELECT available_toman FROM finance.wallets WHERE tenant_id='{overflow_tenant}'").stdout.strip() == str(maximum)
+
         reconciliation = admin_json("finance-reconcile", {})
         assert reconciliation["healthy"] is True, reconciliation
         psql(database, f"UPDATE finance.wallets SET available_toman = 0 WHERE tenant_id = '{tenant_id}'", expected=1)
         psql(database, "UPDATE finance.journals SET reference = 'mutation' WHERE reference = 'integration-top-up-1'", expected=1)
+        psql(database, f"INSERT INTO finance.journals(tenant_id, operation, reference, available_delta_toman, reserved_delta_toman) VALUES ('{financial_tenant}', 'correction', 'journal-without-entries', 1, -1)")
+        final_reconciliation = admin_json("finance-reconcile", {})
+        assert final_reconciliation["healthy"] is False
+        assert any(item["type"] == "unbalanced_journal" for item in final_reconciliation["discrepancies"])
         revoke = admin_json("api-key-revoke", {"api_key_id": key["api_key_id"]})
         assert revoke["revoked"] is True
         print("fresh upgrade, concurrent migration lock, rollback, checksums, identity, finance, and immutability passed")
