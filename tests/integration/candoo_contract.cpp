@@ -1,0 +1,150 @@
+#include <gtest/gtest.h>
+
+#include <cstdlib>
+#include <future>
+#include <string>
+#include <vector>
+
+#include "adapters/candoo_adapter.hpp"
+#include "application/service_error.hpp"
+
+namespace jazebeh {
+namespace {
+
+ProviderMessage make_message(const std::int64_t customer_id, std::string body = "contract") {
+    return ProviderMessage{.message_id = "message-" + std::to_string(customer_id),
+                           .accepted_at = "2026-01-01T00:00:00Z",
+                           .customer_id = customer_id,
+                           .sender_number = std::getenv("JAZEBEH_TEST_CANDOO_SENDER") == nullptr
+                                                ? "982100009999"
+                                                : std::getenv("JAZEBEH_TEST_CANDOO_SENDER"),
+                           .recipient = std::getenv("JAZEBEH_TEST_CANDOO_RECIPIENT") == nullptr
+                                            ? "989121234567"
+                                            : std::getenv("JAZEBEH_TEST_CANDOO_RECIPIENT"),
+                           .body = std::move(body),
+                           .message_type = 1,
+                           .provider_retry_count = 2,
+                           .validity_period_seconds = 3600};
+}
+
+class CandooContract : public testing::Test {
+   protected:
+    static void SetUpTestSuite() {
+        const auto* const url = std::getenv("JAZEBEH_TEST_CANDOO_BASE_URL");
+        ASSERT_NE(url, nullptr);
+        config = std::make_unique<config::Candoo>();
+        redis = std::make_unique<config::Redis>();
+        auto& settings = *config;
+        settings.base_url = url;
+        settings.api_key = config::Secret{std::getenv("JAZEBEH_TEST_CANDOO_API_KEY") == nullptr
+                                              ? "contract-test-key"
+                                              : std::getenv("JAZEBEH_TEST_CANDOO_API_KEY")};
+        settings.max_messages_per_second = std::getenv("JAZEBEH_TEST_CANDOO_MPS") == nullptr
+                                               ? 10000
+                                               : std::stoll(std::getenv("JAZEBEH_TEST_CANDOO_MPS"));
+        settings.max_requests_per_second = std::getenv("JAZEBEH_TEST_CANDOO_RPS") == nullptr
+                                               ? 10000
+                                               : std::stoll(std::getenv("JAZEBEH_TEST_CANDOO_RPS"));
+        settings.max_in_flight_requests = 4;
+        settings.request_timeout_ms = 200;
+        settings.connect_timeout_ms = 500;
+        redis->host = "127.0.0.1";
+        redis->port = 16379;
+        redis->command_timeout_ms = 500;
+    }
+
+    std::unique_ptr<CandooAdapter> adapter() {
+        limiter = std::make_unique<RedisRateLimiter>(*redis, config::RateLimit{}, *config);
+        return std::make_unique<CandooAdapter>(*config, *limiter);
+    }
+
+    static std::unique_ptr<config::Candoo> config;
+    static std::unique_ptr<config::Redis> redis;
+    std::unique_ptr<RedisRateLimiter> limiter;
+};
+
+std::unique_ptr<config::Candoo> CandooContract::config;
+std::unique_ptr<config::Redis> CandooContract::redis;
+
+TEST_F(CandooContract, ValidResponseIsCorrelatedByCustomerIdWhenReversed) {
+    auto provider = adapter();
+    const auto context = OperationContext::create(std::chrono::seconds{5});
+    const auto result = provider->submit(context, {make_message(101), make_message(102)});
+    ASSERT_EQ(result.size(), 2);
+    EXPECT_EQ(result[0].message_id, "message-101");
+    EXPECT_EQ(result[1].message_id, "message-102");
+    EXPECT_EQ(result[0].outcome, ProviderOutcome::accepted);
+    EXPECT_EQ(result[1].outcome, ProviderOutcome::accepted);
+    EXPECT_NE(result[0].provider_message_id, result[1].provider_message_id);
+}
+
+TEST_F(CandooContract, ConcurrentCallsUseBoundedIndependentConnections) {
+    auto provider = adapter();
+    std::vector<std::future<std::vector<ProviderSubmission>>> calls;
+    calls.reserve(8);
+    for (int index = 0; index < 8; ++index) {
+        calls.push_back(std::async(std::launch::async, [&provider, index] {
+            const auto context = OperationContext::create(std::chrono::seconds{5});
+            return provider->submit(context, {make_message(500 + index)});
+        }));
+    }
+    for (auto& call : calls) {
+        const auto result = call.get();
+        ASSERT_EQ(result.size(), 1);
+        EXPECT_EQ(result[0].outcome, ProviderOutcome::accepted);
+    }
+}
+
+TEST_F(CandooContract, AcceptsOneHundredItemsWithoutTreatingAcceptedAsDelivered) {
+    auto provider = adapter();
+    std::vector<ProviderMessage> messages;
+    messages.reserve(100);
+    for (int index = 0; index < 100; ++index) {
+        messages.push_back(make_message(1000 + index));
+    }
+    const auto context = OperationContext::create(std::chrono::seconds{5});
+    const auto result = provider->submit(context, messages);
+    ASSERT_EQ(result.size(), 100);
+    for (const auto& item : result) {
+        EXPECT_EQ(item.outcome, ProviderOutcome::accepted);
+        EXPECT_NE(item.outcome, ProviderOutcome::ambiguous);
+    }
+    EXPECT_THROW(static_cast<void>(
+                     provider->submit(context, std::vector<ProviderMessage>(101, make_message(1)))),
+                 ServiceError);
+}
+
+TEST_F(CandooContract, DistinguishesRejectionHttpErrorsAndRetryableLimits) {
+    auto provider = adapter();
+    const auto context = OperationContext::create(std::chrono::seconds{5});
+    auto rejected = make_message(201, "MOCK_REJECT");
+    EXPECT_EQ(provider->submit(context, {rejected})[0].outcome, ProviderOutcome::rejected);
+    auto unauthorized = make_message(202);
+    unauthorized.recipient = "989000000401";
+    const auto unauthorized_result = provider->submit(context, {unauthorized});
+    EXPECT_EQ(unauthorized_result[0].outcome, ProviderOutcome::retryable_failure);
+    EXPECT_EQ(unauthorized_result[0].http_status, 401);
+    auto credit = make_message(203);
+    credit.recipient = "989000000400";
+    const auto credit_result = provider->submit(context, {credit});
+    EXPECT_EQ(credit_result[0].outcome, ProviderOutcome::rejected);
+    EXPECT_EQ(credit_result[0].provider_code, "insufficient_credit");
+    auto limited = make_message(204);
+    limited.recipient = "989000000429";
+    EXPECT_EQ(provider->submit(context, {limited})[0].outcome, ProviderOutcome::retryable_failure);
+}
+
+TEST_F(CandooContract, PartialMalformedTimeoutAndLostResponsesAreAmbiguous) {
+    auto provider = adapter();
+    for (const auto& body :
+         {"MOCK_MISSING", "MOCK_MALFORMED", "MOCK_UNPARSEABLE", "MOCK_TIMEOUT", "MOCK_LOSS"}) {
+        const auto context = OperationContext::create(std::chrono::seconds{5});
+        const auto result = provider->submit(context, {make_message(300, body)});
+        ASSERT_EQ(result.size(), 1) << body;
+        EXPECT_EQ(result[0].outcome, ProviderOutcome::ambiguous) << body;
+        EXPECT_EQ(result[0].provider_code == "ACCEPTED", false) << body;
+    }
+}
+
+}  // namespace
+}  // namespace jazebeh
