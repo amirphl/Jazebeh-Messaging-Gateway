@@ -37,6 +37,7 @@ def main():
         "JAZEBEH__DATABASE__MIGRATIONS_PATH": migrations,
         "JAZEBEH__OBSERVABILITY__ENABLED": "false",
         "JAZEBEH__KAFKA__BROKERS": "127.0.0.1:19094",
+        "JAZEBEH__KAFKA__CONSUMER_GROUP_PREFIX": database,
         "JAZEBEH__REDIS__HOST": "127.0.0.1", "JAZEBEH__REDIS__PORT": "16379",
         "JAZEBEH__CANDOO__ENABLED": "true", "JAZEBEH__CANDOO__API_KEY_FILE": str(api_key_file),
         "JAZEBEH__CANDOO__MAX_MESSAGES_PER_SECOND": "100",
@@ -93,9 +94,11 @@ def main():
             except OSError:
                 time.sleep(0.1)
 
-        def start(role):
+        def start(role, overrides=None):
             port = free_port()
             role_environment = environment.copy()
+            if overrides:
+                role_environment.update(overrides)
             role_environment.update({"JAZEBEH__ROLE": role, "JAZEBEH__HTTP__PORT": str(port),
                                      "JAZEBEH__HTTP__HEALTH_CHECK_INTERVAL_MS": "100"})
             process = subprocess.Popen([binary], env=role_environment, stdout=subprocess.PIPE,
@@ -127,6 +130,10 @@ def main():
                 time.sleep(0.1)
         for role in ["outbox-relay", "submit-worker", "status-worker", "inbound-sync-worker", "refund-worker"]:
             start(role)
+        start("refund-worker")
+        time.sleep(2)
+        assert sql("SELECT count(*) FROM integration.process_leases WHERE role = 'refund-worker'") == "1"
+        assert sql("SELECT count(DISTINCT owner) FROM integration.process_leases WHERE role = 'refund-worker'") == "1"
 
         def send(client_id, body):
             document = {"client_message_id": client_id, "sender_id": sender["sender_id"],
@@ -156,8 +163,33 @@ def main():
             sql(f"UPDATE messaging.messages SET next_status_poll_at = clock_timestamp(), "
                 f"verification_deadline = clock_timestamp() - interval '1 second' WHERE id = '{message_id}'")
 
+        for named_role, named_process in list(processes):
+            if named_role == "outbox-relay":
+                named_process.send_signal(signal.SIGTERM)
+                named_process.communicate(timeout=10)
+                processes.remove((named_role, named_process))
+        start("outbox-relay", {"JAZEBEH__KAFKA__BROKERS": "127.0.0.1:1",
+                               "JAZEBEH__KAFKA__CONNECT_TIMEOUT_MS": "100"})
         delivered = send("delivered", "MOCK_DELIVERED")
+        outage_deadline = time.time() + 20
+        while time.time() < outage_deadline:
+            if sql(f"SELECT coalesce(last_error_code, '') FROM integration.outbox WHERE aggregate_id = '{delivered}'") == "kafka_delivery_failed":
+                break
+            time.sleep(0.2)
+        assert sql(f"SELECT published_at IS NULL FROM integration.outbox WHERE aggregate_id = '{delivered}'") == "t"
+        assert sql(f"SELECT status FROM messaging.messages WHERE id = '{delivered}'") == "accepted"
+        for named_role, named_process in list(processes):
+            if named_role == "outbox-relay":
+                named_process.send_signal(signal.SIGTERM)
+                named_process.communicate(timeout=10)
+                processes.remove((named_role, named_process))
+        sql(f"UPDATE integration.outbox SET lease_owner = NULL, lease_expires_at = NULL WHERE aggregate_id = '{delivered}'")
+        start("outbox-relay")
         wait_for(delivered, "status", "provider_accepted")
+        submit_payload = json.loads(sql(f"SELECT payload::text FROM integration.outbox WHERE aggregate_id = '{delivered}' AND event_type = 'message.submit.requested'"))
+        assert set(submit_payload) <= {"event_id", "message_id", "tenant_id", "accepted_at", "correlation_id", "trace_id"}
+        assert submit_payload["message_id"] == delivered
+        assert not {"body", "recipient", "sender_number", "api_key"}.intersection(submit_payload)
         force_status(delivered)
         wait_for(delivered, "financial_state", "charged")
         assert sql(f"SELECT count(*) FROM finance.journals WHERE message_id = '{delivered}' AND operation = 'settlement'") == "1"
@@ -186,6 +218,14 @@ def main():
         force_status(ambiguous)
         wait_for(ambiguous, "financial_state", "charged")
         assert sql(f"SELECT count(*) FROM provider.attempts WHERE message_id = '{ambiguous}'") == "1"
+        sql(f"UPDATE messaging.messages SET lease_owner = 'expired-worker', lease_expires_at = clock_timestamp() - interval '1 second', next_status_poll_at = clock_timestamp() + interval '1 hour' WHERE id = '{ambiguous}'")
+        recovery_deadline = time.time() + 40
+        while time.time() < recovery_deadline:
+            if sql(f"SELECT coalesce(lease_owner, '') FROM messaging.messages WHERE id = '{ambiguous}'") == "":
+                break
+            time.sleep(0.2)
+        assert sql(f"SELECT coalesce(lease_owner, '') FROM messaging.messages WHERE id = '{ambiguous}'") == ""
+        assert sql(f"SELECT count(*) FROM finance.journals WHERE message_id = '{ambiguous}' AND operation = 'settlement'") == "1"
 
         submit_events = int(sql(f"SELECT count(*) FROM integration.outbox WHERE aggregate_id = '{delivered}' AND event_type = 'message.submit.requested'"))
         attempt_count = sql(f"SELECT count(*) FROM provider.attempts WHERE message_id = '{delivered}'")
@@ -194,12 +234,24 @@ def main():
         time.sleep(3)
         assert sql(f"SELECT count(*) FROM integration.outbox WHERE aggregate_id = '{delivered}' AND event_type = 'message.submit.requested'") == str(submit_events)
         assert sql(f"SELECT count(*) FROM provider.attempts WHERE message_id = '{delivered}'") == attempt_count
+        invalid_event_id = sql("SELECT gen_random_uuid()")
+        sql(f"INSERT INTO integration.outbox(id, event_type, aggregate_id, partition_key, payload) VALUES ('{invalid_event_id}', 'message.submit.requested', '{delivered}', '{delivered}', '{{}}')")
+        invalid_deadline = time.time() + 20
+        while time.time() < invalid_deadline:
+            if sql("SELECT count(*) FROM integration.dead_letters WHERE reason_code = 'invalid_event'") != "0":
+                break
+            time.sleep(0.2)
+        assert sql("SELECT count(*) FROM integration.dead_letters WHERE reason_code = 'invalid_event'") == "1"
 
         deadline = time.time() + 20
         while time.time() < deadline and sql("SELECT count(*) FROM messaging.inbound_messages") != "2":
             time.sleep(0.2)
         assert sql("SELECT count(*) FROM messaging.inbound_messages") == "2"
         assert sql(f"SELECT count(*) FROM messaging.inbound_messages WHERE tenant_id <> '{tenant}'") == "0"
+        assert sql("SELECT value_text FROM integration.worker_metrics WHERE role = 'outbox-relay' AND metric = 'unpublished'") == "0"
+        assert sql("SELECT value_text FROM integration.worker_metrics WHERE role = 'outbox-relay' AND metric = 'oldest_unpublished_age_seconds'") != ""
+        assert sql("SELECT value_text FROM integration.worker_metrics WHERE role = 'recovery' AND metric = 'queued'") != ""
+        assert sql("SELECT value_text FROM integration.worker_metrics WHERE role = 'recovery' AND metric = 'oldest_queued_age_seconds'") != ""
         balance = admin_json("provider-balance", {})
         assert balance["balance"] == "1000000"
         reconciliation = admin_json("finance-reconcile", {})
