@@ -51,6 +51,7 @@ password_file = "/run/secrets/kafka_password"
 ca_file = "/run/secrets/kafka_ca.crt"
 connect_timeout_ms = 3000
 consumer_group_prefix = "jazebeh"
+initial_offset = "earliest"
 producer_enable_idempotence = true
 producer_acks = "all"
 auto_create_topics = false
