@@ -46,6 +46,7 @@ password_file = ""
 ca_file = ""
 connect_timeout_ms = 3000
 consumer_group_prefix = "jazebeh"
+initial_offset = "earliest"
 producer_enable_idempotence = true
 producer_acks = "all"
 auto_create_topics = false
