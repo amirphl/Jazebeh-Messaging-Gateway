@@ -72,3 +72,78 @@ Completed the local acceptance review for runtime, database, and tenant identity
 No migration was added and no benchmark is relevant to these phases. Existing V001–V006 remain unchanged. Phase 3 now exposes scopes in `api-key-list`, while plaintext credentials are returned only by create/rotate. Revocation, expiry, tenant disablement, sender isolation, provider binding, rate configuration, and operator/reason audit behavior are covered by real PostgreSQL/API integration tests.
 
 Remaining external gates are hosted GitHub Actions, required reviews, and `main` branch protection; this checkout has no hosted remote. Phase 4 prerequisites are the already-present wallet/ledger schema plus its own dedicated pricing, overflow, idempotency, reconciliation, and financial authorization review. Later-phase worker fixes listed above were necessary to keep the repository-wide verification suite green.
+
+## Phase 4 — Financial core review — 2026-12-15
+
+Verified the single-wallet/three-account model, integer Toman arithmetic, immutable balanced journals, same-transaction wallet projection, replaceable database/deterministic pricing policies, price snapshots, audited confirmed top-ups, idempotent reservation/settlement/release/refund operations, and reconciliation command.
+
+Added migration `V007__financial_invariants.sql`. It enforces operation-specific money movement, validates message identity for message operations, and includes message identity in idempotency replay checks. Deterministic pricing now rejects non-positive segment counts. Pricing-rule creation uses a transaction-scoped advisory lock so concurrent commands cannot create overlapping rules. Reconciliation now reports journals without entries. Integration tests use isolated Kafka consumer groups to prevent a running development stack from consuming test events.
+
+| Verification | Result |
+|---|---|
+| Deterministic pricing regression test | Zero segments failed before the fix; valid quotes, invalid segments, and multiplication overflow now pass. |
+| Real PostgreSQL financial workflows | Confirmed top-up confirmation and conflicting replay rejection; one wallet and three accounts per tenant; balanced journals; operation-shape rejection; idempotent reservation/settlement/release/refund; projection equals ledger-derived balances; `BIGINT` overflow rollback; direct wallet update and journal mutation rejection; reconciliation of empty journals. |
+| API financial acceptance | Missing pricing rules return 422 with no message or reservation; later tariff changes leave accepted quote/version/breakdown snapshots unchanged and affect subsequent quotes; concurrent pricing-rule creation permits only one rule. |
+| `ctest --preset conan-release --output-on-failure` | All 43 tests passed, including the complete API and worker settlement/refund lifecycle. |
+| Changed C++ formatting and LLVM 23 static analysis | Passed. |
+| `docker compose -f deploy/compose/development.yml build api` | Pinned Alpine/GCC 13.2.1 build passed with the committed lockfile and warnings as errors. |
+| Container migration and smoke test | V001–V007 applied; all seven roles became healthy and the traced sample request passed. |
+
+No real business tariff was introduced; tests use explicit deterministic values only. No throughput benchmark is relevant to this phase. Phase 5 prerequisites are the finalized OpenAPI contract, scoped authentication middleware, trusted-proxy handling, distributed fail-closed Redis limits, and contract/rate-limit integration coverage.
+
+## Phases 5–6 — Customer API and durable acceptance review — 2026-12-15
+
+Finalized `openapi/openapi-v1.yaml` as OpenAPI 3.1.0 and aligned routes, scopes, request defaults, response availability errors, timestamps, rate-limit headers, and body-limit behavior with the implementation. Added `scripts/check-openapi.py` for schema validation, compatibility checks, and exact-spec Swagger publication, plus `tests/contract/openapi_workflow.py`. CI now has a dedicated OpenAPI job that validates the contract, tests breaking-change detection, compares with the latest `v*` release tag or PR base, and publishes a Swagger artifact.
+
+Fixed Redis retry delay units: Lua milliseconds are now rounded up to seconds for `Retry-After`. Protected responses now include `X-RateLimit-Limit` and `X-RateLimit-Remaining` on allowed and rejected requests. Wallet/ledger timestamps use RFC 3339. Framework-generated errors use problem-json where Drogon invokes the application error handler; parser-level oversized bodies retain Drogon's empty 413 and the contract documents that behavior.
+
+No migration was added in these phases. V007 from Phase 4 remains part of fresh/upgrade acceptance tests.
+
+| Verification | Result |
+|---|---|
+| OpenAPI validation/workflow tests | Valid OpenAPI 3.1.0 document; implemented route/scope set exactly matches the contract; synthetic removed-path and tightened-schema changes are detected; generated Swagger artifact contains byte-identical YAML. |
+| Two-process API security/limits | Invalid/revoked/expired keys, missing scopes and cross-tenant access rejected; per-key and per-IP limits enforced across two API processes; spoofed forwarding ignored for untrusted peers and honored for configured localhost proxy; Redis outage returns 503. |
+| Durable acceptance | Same payload/key replays original 202; changed payload returns 409; invalid and underfunded batches leave no partial effects; missing pricing rejects without reservation; after-commit crash preserves message/allocation/outbox and replay; no provider attempts occur in acceptance. |
+| Before-commit fault injection | A wallet row lock held acceptance before commit; the API was killed while waiting; after releasing the lock, no idempotency request, message, reservation, or additional outbox row existed. |
+| `ctest --preset conan-release --output-on-failure` | All 43 tests passed, including the expanded API acceptance test and complete worker lifecycle. |
+| Formatting/static analysis and pinned GCC 13 image | Changed C++ checks passed; locked Alpine/GCC 13.2.1 image built with warnings as errors. |
+| Compose contract/runtime smoke | All seven roles healthy; raw served YAML is byte-identical to the canonical file; `/docs` loads that file; trace smoke passed. |
+
+No throughput benchmark is relevant to these phases. Phase 7 prerequisites are explicit Kafka topic operation, delivery-callback outbox marking, transactional inbox deduplication, bounded leases/recovery, singleton activation, and duplicate/crash-window verification. Hosted execution of the new OpenAPI CI job remains an external gate until a remote is configured.
+
+## Phase 7 — Kafka, outbox/inbox and worker runtime review — 2026-12-15
+
+Reverified all Phase 6 durable acceptance and crash-window gates as prerequisites. Reviewed explicit 12-partition KRaft topics with automatic creation disabled, message-ID partition keys, short-leased `FOR UPDATE SKIP LOCKED` outbox claims, idempotent `acks=all` production with delivery callbacks, database-first inbox transitions and offset commits, bounded single-thread worker loops and batch claims, dead letters, stale-lease recovery, and singleton refund/inbound leases.
+
+Added operator-observable `oldest_unpublished_age_seconds` and `oldest_queued_age_seconds` metrics to `integration.worker_metrics`, complementing the existing unpublished and queued counts. No migration was required. Expanded the real worker lifecycle integration test and enabled it in hosted CI's dependency-test selection.
+
+| Verification | Result |
+|---|---|
+| Kafka outage | An outbox relay configured with an unavailable broker recorded delivery failure without publishing or losing the committed outbox/message; a healthy relay later published it and submission proceeded. |
+| Duplicate/replay windows | Republishing an already-acknowledged event exercised the post-ack/pre-mark crash equivalent; consumer inbox deduplication produced no additional provider attempt or financial effect. DB-commit-before-offset ordering remains explicit in `InboxService`. |
+| Lease recovery and singleton activation | An expired message lease was cleared without duplicating settlement; two concurrent refund-worker processes retained one role lease with one active owner. |
+| Failure visibility | A malformed event was dead-lettered with `invalid_event` and its offset committed; event payloads were verified to contain only IDs/small tracing metadata, with no body, recipient, sender number, or API key. |
+| Backlog observability | Tests verified zero unpublished backlog after relay plus populated unpublished/oldest-unpublished and queued/oldest-queued metrics. |
+| `ctest --preset conan-release --output-on-failure` | All 43 tests passed, including the expanded approximately 98-second worker lifecycle and all Phase 6 API crash/atomicity tests. |
+| Static analysis, formatting, and container runtime | Changed translation units passed LLVM 23 checks; pinned Alpine/GCC 13.2.1 image built; all seven Compose roles passed health and trace smoke checks. |
+
+No throughput benchmark was run; partition count remains 12 pending measured capacity testing. Phase 8 prerequisites are sandbox-verified Candoo request shapes, contractual global message/request limits, bounded batching, safe retry/circuit behavior, and ambiguous-submission reconciliation. Hosted CI execution remains an external gate.
+
+## Phase 8 — Candoo SMS submission adapter review — 2026-12-15
+
+Reviewed the capability-based submission/status/inbound ports, secret-file credentials, `/api/v3.0.1/send`, message type and provider delivery-option mapping, database-sequence customer IDs, 100-item batch ceiling, customer-ID response correlation, distinct transport/provider/handset outcomes, Redis-global limits, exponential full jitter, circuit state, and ambiguous reconciliation.
+
+Added `tests/integration/candoo_contract.cpp` and `tests/contract/candoo_contract.py`, with deterministic mock execution in CTest/CI and an explicit sandbox runner for valid sends. The sandbox runner requires a key file, sender, recipient, and verified contractual message/request limits. No real sandbox request was made because those inputs were not supplied.
+
+Fixed HTTP 401/403 handling so authentication failures are retryable instead of definitive message rejection. Open-circuit and Redis-limiter failures before transmission now remain retryable rather than becoming ambiguous. Replaced the shared libcurl easy handle with a bounded pool of independent reusable handles, matching configured in-flight concurrency safely.
+
+| Verification | Result |
+|---|---|
+| Direct mock provider contract | Reversed two-item response correlated by `customerId`; 100-item batch accepted; 101 rejected locally; provider rejection, 401, insufficient credit, and 429 distinguished; missing, malformed, unparseable, timeout, and lost responses all returned ambiguous outcomes. |
+| Concurrency and connection reuse | Eight simultaneous submissions through one adapter passed using at most four configured in-flight requests and independent reusable handles. |
+| Global Redis limits | Two independent clients concurrently consuming 60 messages against 100 messages/s produced exactly one admission; two clients against one request/s likewise produced exactly one admission. |
+| End-to-end ambiguity safety | Existing worker lifecycle verified one provider attempt after timeout/loss, reconciliation through status lookup, and no blind resubmission. Provider `ACCEPTED` remains distinct from normalized handset `DELIVERED`. |
+| `ctest --preset conan-release --output-on-failure` | All 44 tests passed, including five direct Candoo adapter contract cases, mock server tests, global-limit tests, and complete worker lifecycle. |
+| Build/static/runtime checks | Changed C++ formatting and LLVM 23 analysis passed; pinned Alpine/GCC 13.2.1 image built; all seven Compose roles passed health and trace smoke checks. |
+
+No migration or production limit was added. The production gate remains closed: real sending requires actual Candoo credentials and verified contractual messages/second and requests/second values. Sandbox execution and hosted CI remain external verification gates. Phase 9 prerequisites are active/archive status behavior, observation persistence, verification windows, settlement/refund corrections, and tenant-isolated inbound paging.
