@@ -84,6 +84,7 @@ struct Kafka {
     std::string username;
     Secret password;
     std::string consumer_group_prefix{"jazebeh"};
+    std::string initial_offset{"earliest"};
     bool producer_enable_idempotence{true};
     std::string producer_acks{"all"};
     bool auto_create_topics{false};
