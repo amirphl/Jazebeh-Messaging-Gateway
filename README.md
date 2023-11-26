@@ -2,7 +2,7 @@
 
 Jazebeh is a C++23 multi-tenant messaging gateway. The approved v1 architecture uses a modular monolith with separately runnable API and worker roles, PostgreSQL as the source of truth, Kafka for durable work notifications, and Redis for distributed rate limiting and short-lived caching.
 
-**Current status:** Phase 1 local runtime foundation. The gateway starts seven explicit roles with typed configuration, structured logs, OpenTelemetry, dependency health checks, and graceful shutdown. The working tree also contains migrations and customer acceptance, identity, and finance paths. Worker roles currently emit heartbeats. Provider submission and production launch remain open.
+**Current status:** Phases 1–8 have local implementation and verification records. The gateway includes runtime/health foundations, migrations, tenant identity and admin operations, financial core, scoped customer APIs, distributed rate limiting, durable acceptance, and worker/provider lifecycle code. Hosted CI review and production launch gates remain separate.
 
 ## Documents
 
@@ -210,6 +210,32 @@ export JAZEBEH__OBSERVABILITY__OTLP_ENDPOINT=http://127.0.0.1:4318
 ./build/Release/jazebeh-gateway --role api --config config/app.development.toml
 ```
 
+## Customer API contract
+
+The canonical contract is `openapi/openapi-v1.yaml`. The API serves that exact file at `/openapi-v1.yaml` and Swagger UI at `/docs`. Validate it, test route/scope parity and compatibility detection, and generate a matching Swagger artifact with:
+
+```bash
+python3 scripts/check-openapi.py validate openapi/openapi-v1.yaml
+python3 tests/contract/openapi_workflow.py
+python3 scripts/check-openapi.py swagger openapi/openapi-v1.yaml build/swagger-ui
+```
+
+Message creation requires `Idempotency-Key`; authentication uses `X-API-Key`. Protected routes enforce per-key and per-IP Redis limits and return `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `Retry-After` where applicable. Forwarded client IPs are trusted only from `http.trusted_proxies`. Redis failures reject protected requests with 503 when `rate_limit.fail_closed=true`.
+
+## Candoo provider contract
+
+The deterministic mock contract suite runs with dependency integration tests. To execute the valid-send sandbox check explicitly, provide verified contractual limits and a test recipient; the API key is read from a file and is never a command-line argument:
+
+```bash
+python3 tests/contract/candoo_contract.py build/Release/jazebeh-candoo-contract-test \
+  deploy/mock-candoo/server.py --sandbox --base-url https://sandbox.example \
+  --api-key-file /run/secrets/candoo-api-key --sender 982100000000 \
+  --recipient 989120000000 --messages-per-second VERIFIED_MPS \
+  --requests-per-second VERIFIED_RPS
+```
+
+The sandbox command performs real provider requests. Development configuration keeps Candoo disabled until its secret and contractual messages/second limit are configured.
+
 ## Configuration
 
 `config/app.development.toml` is the local non-secret configuration. `config/app.example.toml` documents production settings. Environment overrides use `JAZEBEH__SECTION__KEY`, for example `JAZEBEH__HTTP__PORT=9080` and `JAZEBEH__DATABASE__HOST=127.0.0.1`. CLI role/config arguments take precedence over their environment equivalents; environment scalar values override the TOML file. Unknown keys, type errors, invalid URLs/limits/pools, missing required secret files, and unsafe production settings stop startup.
@@ -224,6 +250,6 @@ Secrets are accepted only through files. Diagnostics report `*_configured` boole
 
 ## Repository policy
 
-Development occurs on short-lived branches and pull requests into `main`. The hosted `main` branch must require the three CI checks, disallow force pushes and deletions, and require review before merge. Branch protection must be configured on the Git host after a remote is added; it cannot be represented by local Git metadata alone.
+Development occurs on short-lived branches and pull requests into `main`. The hosted `main` branch must require the four CI checks, disallow force pushes and deletions, and require review before merge. Branch protection must be configured on the Git host after a remote is added; it cannot be represented by local Git metadata alone.
 
 Do not commit credentials, production secrets, generated build output, or floating production image tags. Review each increment against the acceptance criteria and verification record before advancing to the next phase.
