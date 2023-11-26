@@ -58,6 +58,39 @@ jobs:
       - name: Run static analysis
         run: ./scripts/check-static-analysis.sh build/Release
 
+  openapi-contract:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - name: Install contract tools
+        run: pip install -r requirements-dev.txt
+      - name: Validate OpenAPI and test compatibility checks
+        run: |
+          python3 scripts/check-openapi.py validate openapi/openapi-v1.yaml
+          python3 tests/contract/openapi_workflow.py
+      - name: Check breaking changes against the last release or PR base
+        shell: bash
+        run: |
+          if reference=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null); then
+            echo "Comparing with release ${reference}"
+          elif [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            reference="${{ github.event.pull_request.base.sha }}"
+            echo "No release tag found; comparing with PR base ${reference}"
+          else
+            echo "No released contract baseline exists yet"
+            exit 0
+          fi
+          git show "${reference}:openapi/openapi-v1.yaml" > "${RUNNER_TEMP}/openapi-old.yaml"
+          python3 scripts/check-openapi.py breaking "${RUNNER_TEMP}/openapi-old.yaml" openapi/openapi-v1.yaml
+      - name: Publish Swagger UI for the exact validated contract
+        run: python3 scripts/check-openapi.py swagger openapi/openapi-v1.yaml "${RUNNER_TEMP}/swagger-ui"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: swagger-ui
+          path: ${{ runner.temp }}/swagger-ui
+
   dependency-and-security:
     runs-on: ubuntu-24.04
     permissions:
@@ -89,7 +122,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y postgresql-client
           docker compose -f deploy/compose/development.yml up --wait postgres kafka redis mock-candoo otel-collector
-          ctest --preset conan-release --output-on-failure -R '^(database[.](workflows|pool)|api[.]acceptance)$'
+          ctest --preset conan-release --output-on-failure -R '^(database[.](workflows|pool)|api[.]acceptance|worker[.]lifecycle|candoo[.]contract)$'
       - name: Smoke-test the packaged runtime and all seven Compose roles
         run: |
           ./scripts/dev/up.sh
