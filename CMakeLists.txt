@@ -146,6 +146,8 @@ if(BUILD_TESTING)
     option(JAZEBEH_ENABLE_DEPENDENCY_TESTS "Run tests against local PostgreSQL/Redis/Kafka" OFF)
     add_executable(jazebeh-database-pool-test tests/integration/database_pool.cpp)
     target_link_libraries(jazebeh-database-pool-test PRIVATE jazebeh_core GTest::gtest_main)
+    add_executable(jazebeh-candoo-contract-test tests/integration/candoo_contract.cpp)
+    target_link_libraries(jazebeh-candoo-contract-test PRIVATE jazebeh_core GTest::gtest_main)
     if(JAZEBEH_ENABLE_DEPENDENCY_TESTS)
         add_test(NAME database.pool COMMAND jazebeh-database-pool-test)
         set_tests_properties(database.pool PROPERTIES TIMEOUT 20)
@@ -164,6 +166,12 @@ if(BUILD_TESTING)
                 ${CMAKE_CURRENT_SOURCE_DIR}/migrations
         )
         add_test(
+            NAME candoo.contract
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/contract/candoo_contract.py
+                $<TARGET_FILE:jazebeh-candoo-contract-test>
+                ${CMAKE_CURRENT_SOURCE_DIR}/deploy/mock-candoo/server.py
+        )
+        add_test(
             NAME worker.lifecycle
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/worker_lifecycle.py
                 $<TARGET_FILE:jazebeh-gateway>
@@ -171,7 +179,7 @@ if(BUILD_TESTING)
                 ${CMAKE_CURRENT_SOURCE_DIR}/migrations
                 ${CMAKE_CURRENT_SOURCE_DIR}/deploy/mock-candoo/server.py
         )
-        set_tests_properties(database.workflows api.acceptance worker.lifecycle
+        set_tests_properties(database.workflows api.acceptance worker.lifecycle candoo.contract
             PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
     endif()
     add_test(
