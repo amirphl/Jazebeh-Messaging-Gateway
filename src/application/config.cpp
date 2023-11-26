@@ -189,7 +189,7 @@ void validate_known_keys(const toml::table& root) {
         {"kafka",
          {"brokers", "security_protocol", "sasl_mechanism", "username_file", "password_file",
           "ca_file", "connect_timeout_ms", "consumer_group_prefix", "producer_enable_idempotence",
-          "producer_acks", "auto_create_topics"}},
+          "producer_acks", "auto_create_topics", "initial_offset"}},
         {"redis",
          {"host", "port", "username", "password_file", "tls", "ca_file", "client_cert_file",
           "client_key_file", "pool_size", "command_timeout_ms", "maxmemory_policy"}},
@@ -385,6 +385,7 @@ Config load(const std::filesystem::path& path, const EnvironmentOverrides& overr
     read_path(kafka, "ca_file", config.kafka.ca_file);
     read_integer(kafka, "connect_timeout_ms", config.kafka.connect_timeout_ms);
     read_string(kafka, "consumer_group_prefix", config.kafka.consumer_group_prefix);
+    read_string(kafka, "initial_offset", config.kafka.initial_offset);
     read_bool(kafka, "producer_enable_idempotence", config.kafka.producer_enable_idempotence);
     read_string(kafka, "producer_acks", config.kafka.producer_acks);
     read_bool(kafka, "auto_create_topics", config.kafka.auto_create_topics);
@@ -520,6 +521,10 @@ void validate(const Config& config) {
     require(!config.kafka.brokers.empty(), "kafka.brokers is required");
     validate_positive(config.kafka.connect_timeout_ms, "kafka.connect_timeout_ms");
     require(!config.kafka.consumer_group_prefix.empty(), "kafka.consumer_group_prefix is required");
+    require(config.kafka.initial_offset == "earliest" ||
+                (config.app.environment == Environment::development &&
+                 config.kafka.initial_offset == "latest"),
+            "kafka.initial_offset must be earliest outside development");
     require(config.kafka.producer_enable_idempotence, "kafka producer idempotence must be enabled");
     require(config.kafka.producer_acks == "all", "kafka.producer_acks must be all");
     require(!config.kafka.auto_create_topics, "kafka.auto_create_topics must be false");
