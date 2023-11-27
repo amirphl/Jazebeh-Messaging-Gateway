@@ -158,6 +158,22 @@ RateLimitResult RedisRateLimiter::consume_request(const OperationContext& contex
          {.name = "ip:" + sha256_hex(client_ip), .rate = ip_rate, .burst = ip_burst, .cost = 1}});
 }
 
+RateLimitResult RedisRateLimiter::consume_ip(const OperationContext& context,
+                                             const std::string& client_ip, const int rate,
+                                             const int burst) {
+    return consume(
+        context,
+        {{.name = "ip:" + sha256_hex(client_ip), .rate = rate, .burst = burst, .cost = 1}});
+}
+
+RateLimitResult RedisRateLimiter::consume_key(const OperationContext& context,
+                                              const AuthenticatedKey& key) {
+    return consume(context, {{.name = "key:" + key.key_id,
+                              .rate = key.requests_per_second,
+                              .burst = key.burst,
+                              .cost = 1}});
+}
+
 RateLimitResult RedisRateLimiter::consume_provider(const OperationContext& context,
                                                    const int message_count) {
     if (message_count <= 0 || message_count > provider_config_.max_messages_per_second) {
