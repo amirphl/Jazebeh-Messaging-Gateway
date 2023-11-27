@@ -267,8 +267,15 @@ std::vector<ProviderSubmission> CandooAdapter::submit(
         }
         return result;
     };
-    const auto limit =
-        impl_->rate_limiter.consume_provider(context, static_cast<int>(messages.size()));
+    RateLimitResult limit;
+    try {
+        limit = impl_->rate_limiter.consume_provider(context, static_cast<int>(messages.size()));
+    } catch (const ServiceError& error) {
+        if (error.code() == "rate_limiter_unavailable" || error.code() == "invalid_rate_limit") {
+            return failure(ProviderOutcome::retryable_failure, error.code());
+        }
+        throw;
+    }
     if (!limit.allowed) {
         return failure(ProviderOutcome::retryable_failure, "provider_rate_limited");
     }
