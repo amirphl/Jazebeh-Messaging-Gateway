@@ -45,7 +45,7 @@ void reject_unknown_fields(const nlohmann::json& value, const std::set<std::stri
 
 std::string string_field(const nlohmann::json& value, const std::string& field,
                          const std::size_t maximum, const bool required = true,
-                         const std::string& fallback = {}) {
+                         const std::string& fallback = {}, const bool body = false) {
     if (!value.contains(field)) {
         if (required) {
             throw ServiceError{400, "missing_field", "missing required field: " + field};
@@ -56,10 +56,12 @@ std::string string_field(const nlohmann::json& value, const std::string& field,
         throw ServiceError{400, "invalid_field", "field must be a string: " + field};
     }
     auto result = value[field].get<std::string>();
-    if (result.empty() || result.size() > maximum ||
-        std::ranges::any_of(result, [](const unsigned char character) {
+    const auto length = static_cast<std::size_t>(std::ranges::count_if(
+        result, [](const unsigned char character) { return (character & 0xc0U) != 0x80U; }));
+    if (result.empty() || length > maximum ||
+        (!body && std::ranges::any_of(result, [](const unsigned char character) {
             return character < 0x20U || character == 0x7fU;
-        })) {
+        }))) {
         throw ServiceError{422, "invalid_field",
                            "field has invalid length or characters: " + field};
     }
@@ -74,11 +76,14 @@ int integer_field(const nlohmann::json& value, const std::string& field, const i
     if (!value[field].is_number_integer()) {
         throw ServiceError{400, "invalid_field", "field must be an integer: " + field};
     }
-    const auto result = value[field].get<int>();
-    if (result < minimum || result > maximum) {
+    const auto& number = value[field];
+    if ((number.is_number_unsigned() &&
+         number.get<std::uint64_t>() > static_cast<std::uint64_t>(maximum)) ||
+        (!number.is_number_unsigned() &&
+         (number.get<std::int64_t>() < minimum || number.get<std::int64_t>() > maximum))) {
         throw ServiceError{422, "invalid_field", "field is out of range: " + field};
     }
-    return result;
+    return number.get<int>();
 }
 
 ValidatedMessage validate_message(const nlohmann::json& input) {
@@ -89,7 +94,7 @@ ValidatedMessage validate_message(const nlohmann::json& input) {
     result.client_message_id = string_field(input, "client_message_id", 128);
     result.sender_id = string_field(input, "sender_id", 64);
     result.recipient = normalize_iranian_recipient(string_field(input, "recipient", 16));
-    result.body = string_field(input, "body", 3600);
+    result.body = string_field(input, "body", 3600, true, {}, true);
     result.message_type = string_field(input, "message_type", 32, false, "standard");
     static_cast<void>(candoo_message_type(result.message_type));
     result.client_reference = string_field(input, "client_reference", 128, false);
@@ -309,6 +314,9 @@ nlohmann::json MessageService::accept_transaction(const OperationContext& contex
                                                   .segment_count = message.analysis.segment_count,
                                                   .encoding = message.analysis.encoding,
                                                   .effective_time = accepted_at});
+        if (quote.amount_toman <= 0 || quote.rule_version.empty() || !quote.breakdown.is_object()) {
+            throw ServiceError{422, "invalid_price", "pricing policy returned an invalid quote"};
+        }
         total = checked_add(total, quote.amount_toman);
         prepared.push_back(PreparedMessage{
             .input = &message, .quote = std::move(quote), .provider_id = provider_id});
@@ -335,7 +343,8 @@ nlohmann::json MessageService::accept_transaction(const OperationContext& contex
             "recipient, body, message_type, encoding, segment_count, status, provider_id, "
             "pricing_rule_id, pricing_rule_version, pricing_breakdown, reserved_toman, "
             "provider_retry_count, validity_period_seconds) VALUES (?, ?, ?::timestamptz, "
-            "NULLIF(?, ''), ?, ?, ?, ?, ?, ?, 'accepted', ?, ?, ?, ?::jsonb, ?, ?, ?)",
+            "NULLIF(?, ''), ?, ?, ?, ?, ?, ?, 'accepted', ?, NULLIF(?, '')::uuid, ?, ?::jsonb, ?, "
+            "?, ?)",
             id, tenant_id, accepted_at, message.client_reference, message.sender_id,
             message.recipient, message.body, message.message_type, message.analysis.encoding,
             message.analysis.segment_count, item.provider_id, item.quote.rule_id,
