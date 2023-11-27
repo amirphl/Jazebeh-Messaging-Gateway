@@ -48,8 +48,8 @@ std::pair<std::string, std::string> range_filter(const nlohmann::json& filters,
         const auto result =
             database.execute(context,
                              "SELECT ?::timestamptz < ?::timestamptz AND ?::timestamptz <= "
-                             "?::timestamptz + (? * interval '1 day') AS valid",
-                             from, to, from, to, config.max_report_range_days);
+                             "?::timestamptz + (?::bigint * interval '1 day') AS valid",
+                             from, to, to, from, config.max_report_range_days);
         if (!result[0]["valid"].as<bool>()) {
             throw ServiceError{400, "invalid_range", "report date range is invalid or too large"};
         }
@@ -116,33 +116,37 @@ nlohmann::json ReportingService::messages(const OperationContext& context,
     const auto limit = page_limit(filters, config_);
     const auto [after_time, after_id] = cursor(filters, "created_at");
     const auto cursor_id = after_id.empty() ? generate_uuid() : after_id;
-    const std::string predicates =
-        "tenant_id = ? AND accepted_at >= ?::timestamptz AND accepted_at < ?::timestamptz "
-        "AND (? = '' OR provider_id = ?) AND (? = '' OR message_type = ?) "
-        "AND (? = '' OR sender_id = ?) AND (? = '' OR status = ?) "
-        "AND (? = '' OR client_reference = ?)";
+    const auto predicates = [](const std::string& alias) {
+        return alias + ".tenant_id = ? AND " + alias + ".accepted_at >= ?::timestamptz AND " +
+               alias + ".accepted_at < ?::timestamptz AND (? = '' OR " + alias +
+               ".provider_id = ?) AND (? = '' OR " + alias + ".message_type = ?) " +
+               "AND (? = '' OR " + alias + ".sender_id = ?) AND (? = '' OR " + alias +
+               ".status = ?) AND (? = '' OR " + alias + ".client_reference = ?)";
+    };
     const auto hot =
         "SELECT m.id, r.client_message_id, m.client_reference, m.accepted_at, m.sender_id, "
         "m.recipient, m.body, m.message_type, m.status, m.financial_state, m.reserved_toman, "
         "m.charged_toman, m.refunded_toman, m.provider_id FROM messaging.messages m "
         "JOIN messaging.message_registry r ON r.id = m.id WHERE " +
-        predicates;
+        predicates("m");
     const auto archived =
         " UNION ALL SELECT a.id, a.client_message_id, a.client_reference, a.accepted_at, "
         "a.sender_id, a.recipient, a.body, a.message_type, a.status, a.financial_state, "
         "a.reserved_toman, a.charged_toman, a.refunded_toman, a.provider_id FROM archive.messages "
         "a "
         "JOIN archive.catalog c ON c.partition_name = a.partition_name "
-        "WHERE c.status IN ('verified', 'archived', 'pruned') AND " +
-        predicates;
+        "WHERE c.status IN ('verified', 'archived', 'pruned') "
+        "AND NOT EXISTS (SELECT 1 FROM messaging.messages m WHERE m.id = a.id "
+        "AND m.accepted_at = a.accepted_at) AND " +
+        predicates("a");
     const auto sql =
         "WITH combined AS (" + hot + archived +
         ") SELECT id, client_message_id, "
         "client_reference, integration.rfc3339(accepted_at) AS created_at, sender_id, "
         "recipient, CASE WHEN ? THEN body ELSE NULL END AS body, message_type, status, "
         "financial_state, reserved_toman, charged_toman, refunded_toman, provider_id "
-        "FROM combined WHERE (? = '' OR (accepted_at, id) < (?::timestamptz, ?::uuid)) "
-        "ORDER BY accepted_at DESC, id DESC LIMIT ?";
+        "FROM combined WHERE (? = '' OR (accepted_at, id) < (NULLIF(?, '')::timestamptz, ?::uuid)) "
+        "ORDER BY accepted_at DESC, id DESC LIMIT ?::integer";
     const auto bind = [&](auto&& call) {
         return call(tenant_id, from, to, provider, provider, type, type, sender, sender, status,
                     status, reference, reference, tenant_id, from, to, provider, provider, type,
@@ -198,21 +202,25 @@ nlohmann::json ReportingService::summary(const OperationContext& context,
     const auto status = optional_string(filters, "status");
     const auto reference = optional_string(filters, "client_reference");
     validate_type_status(type, status);
-    const std::string predicates =
-        "tenant_id = ? AND accepted_at >= ?::timestamptz AND accepted_at < ?::timestamptz "
-        "AND (? = '' OR provider_id = ?) AND (? = '' OR message_type = ?) "
-        "AND (? = '' OR sender_id = ?) AND (? = '' OR status = ?) "
-        "AND (? = '' OR client_reference = ?)";
+    const auto predicates = [](const std::string& alias) {
+        return alias + ".tenant_id = ? AND " + alias + ".accepted_at >= ?::timestamptz AND " +
+               alias + ".accepted_at < ?::timestamptz AND (? = '' OR " + alias +
+               ".provider_id = ?) AND (? = '' OR " + alias + ".message_type = ?) " +
+               "AND (? = '' OR " + alias + ".sender_id = ?) AND (? = '' OR " + alias +
+               ".status = ?) AND (? = '' OR " + alias + ".client_reference = ?)";
+    };
     const auto hot =
         "SELECT accepted_at, status, charged_toman, refunded_toman, provider_id, "
-        "message_type, sender_id, client_reference FROM messaging.messages WHERE " +
-        predicates;
+        "message_type, sender_id, client_reference FROM messaging.messages m WHERE " +
+        predicates("m");
     const auto archived =
-        " UNION ALL SELECT accepted_at, status, charged_toman, refunded_toman, "
-        "provider_id, message_type, sender_id, client_reference FROM archive.messages a "
+        " UNION ALL SELECT a.accepted_at, a.status, a.charged_toman, a.refunded_toman, "
+        "a.provider_id, a.message_type, a.sender_id, a.client_reference FROM archive.messages a "
         "JOIN archive.catalog c ON c.partition_name = a.partition_name "
-        "WHERE c.status IN ('verified', 'archived', 'pruned') AND " +
-        predicates;
+        "WHERE c.status IN ('verified', 'archived', 'pruned') "
+        "AND NOT EXISTS (SELECT 1 FROM messaging.messages m WHERE m.id = a.id "
+        "AND m.accepted_at = a.accepted_at) AND " +
+        predicates("a");
     const auto bucket =
         granularity == "total" ? "'epoch'" : "date_trunc('" + granularity + "', accepted_at)";
     const auto sql =
@@ -264,8 +272,8 @@ nlohmann::json ReportingService::inbound(const OperationContext& context,
     const auto [after_time, after_id] = cursor(filters, "received_at");
     const auto cursor_id = after_id.empty() ? generate_uuid() : after_id;
     const std::string predicates =
-        "tenant_id = ? AND (? = '' OR received_at >= ?::timestamptz) "
-        "AND (? = '' OR received_at < ?::timestamptz) AND (? = '' OR sender_id = ?) "
+        "tenant_id = ? AND (? = '' OR received_at >= NULLIF(?, '')::timestamptz) "
+        "AND (? = '' OR received_at < NULLIF(?, '')::timestamptz) AND (? = '' OR sender_id = ?) "
         "AND (? = '' OR from_number = ?)";
     const auto hot =
         "SELECT id, sender_id, from_number, body, received_at FROM "
@@ -278,8 +286,8 @@ nlohmann::json ReportingService::inbound(const OperationContext& context,
     const auto sql = "WITH combined AS (" + hot + archived +
                      ") SELECT id, sender_id, from_number, "
                      "body, integration.rfc3339(received_at) AS received_at FROM combined "
-                     "WHERE (? = '' OR (received_at, id) < (?::timestamptz, ?::uuid)) "
-                     "ORDER BY received_at DESC, id DESC LIMIT ?";
+                     "WHERE (? = '' OR (received_at, id) < (NULLIF(?, '')::timestamptz, ?::uuid)) "
+                     "ORDER BY received_at DESC, id DESC LIMIT ?::integer";
     const auto result =
         database_.execute(context, sql, tenant_id, from, from, to, to, sender, sender, normalized,
                           normalized, tenant_id, from, from, to, to, sender, sender, normalized,
