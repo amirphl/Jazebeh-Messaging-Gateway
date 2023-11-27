@@ -15,9 +15,13 @@ int InboxService::consume_once(const OperationContext& context) {
         return 0;
     }
     auto transaction = database_.begin(context);
+    std::string valid_event_id;
     try {
         const auto event = nlohmann::json::parse(message->payload());
         const auto event_id = event.at("event_id").get<std::string>();
+        if (is_uuid(event_id)) {
+            valid_event_id = event_id;
+        }
         const auto message_id = event.at("message_id").get<std::string>();
         if (!is_uuid(event_id) || !is_uuid(message_id)) {
             throw std::invalid_argument{"invalid event identifiers"};
@@ -35,10 +39,11 @@ int InboxService::consume_once(const OperationContext& context) {
                                 message_id);
         }
     } catch (const std::exception&) {
-        transaction.execute(context,
-                            "INSERT INTO integration.dead_letters(topic, reason_code, payload) "
-                            "VALUES (?, 'invalid_event', '{}'::jsonb)",
-                            message->topic());
+        transaction.execute(
+            context,
+            "INSERT INTO integration.dead_letters(event_id, topic, reason_code, payload) "
+            "VALUES (NULLIF(?, '')::uuid, ?, 'invalid_event', '{}'::jsonb)",
+            valid_event_id, message->topic());
     }
     transaction.commit(context);
     message->commit(context);
