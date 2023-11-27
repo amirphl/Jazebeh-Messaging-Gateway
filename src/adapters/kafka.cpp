@@ -149,7 +149,7 @@ KafkaConsumer::KafkaConsumer(const config::Kafka& config, const std::string& con
     apply_security(client_config, config);
     set_config(client_config, "group.id", config.consumer_group_prefix + "-" + consumer_name);
     set_config(client_config, "enable.auto.commit", "false");
-    set_config(client_config, "auto.offset.reset", "earliest");
+    set_config(client_config, "auto.offset.reset", config.initial_offset);
     set_config(client_config, "allow.auto.create.topics", "false");
     char error[256]{};
     impl_->consumer = rd_kafka_new(RD_KAFKA_CONSUMER, client_config, error, sizeof(error));
