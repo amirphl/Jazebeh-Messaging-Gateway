@@ -29,6 +29,10 @@ class RedisRateLimiter {
                                                   const AuthenticatedKey& key,
                                                   const std::string& client_ip, int ip_rate,
                                                   int ip_burst);
+    [[nodiscard]] RateLimitResult consume_ip(const OperationContext& context,
+                                             const std::string& client_ip, int rate, int burst);
+    [[nodiscard]] RateLimitResult consume_key(const OperationContext& context,
+                                              const AuthenticatedKey& key);
     [[nodiscard]] RateLimitResult consume_provider(const OperationContext& context,
                                                    int message_count);
     [[nodiscard]] RateLimitResult consume_provider_request(const OperationContext& context);
