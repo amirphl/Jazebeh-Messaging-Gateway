@@ -98,7 +98,8 @@ int StatusService::poll_once(const OperationContext& context, const std::string&
                                      : found->second;
         const auto normalized =
             normalize_provider_status(observation.raw_status, observation.raw_code);
-        const auto source = claim.archive_date.empty() ? "customer_id" : "archive_customer_id";
+        const auto* const source =
+            claim.archive_date.empty() ? "customer_id" : "archive_customer_id";
         update.execute(context,
                        "INSERT INTO provider.status_observations(message_id, message_accepted_at, "
                        "raw_status, raw_code, normalized_status, source) "
@@ -109,7 +110,7 @@ int StatusService::poll_once(const OperationContext& context, const std::string&
             update.execute(
                 context,
                 "UPDATE messaging.messages SET next_status_poll_at = clock_timestamp() + "
-                "(? * interval '1 second'), lease_owner = NULL, lease_expires_at = NULL, "
+                "(?::bigint * interval '1 second'), lease_owner = NULL, lease_expires_at = NULL, "
                 "last_status_at = clock_timestamp(), last_error_code = ? WHERE id = ?",
                 config_.status_poll_interval_seconds, observation.raw_status, claim.id);
             update.commit(context);
@@ -150,7 +151,7 @@ int StatusService::poll_once(const OperationContext& context, const std::string&
                 "last_status_at = clock_timestamp(), "
                 "delivered_at = CASE WHEN ? THEN clock_timestamp() ELSE delivered_at END, "
                 "next_status_poll_at = CASE WHEN ? THEN NULL ELSE "
-                "clock_timestamp() + (? * interval '1 second') END, "
+                "clock_timestamp() + (?::bigint * interval '1 second') END, "
                 "lease_owner = NULL, lease_expires_at = NULL, last_error_code = NULL "
                 "WHERE id = ?",
                 current_result[0]["window_complete"].as<bool>(), settle, settle,
@@ -175,14 +176,15 @@ int StatusService::poll_once(const OperationContext& context, const std::string&
                                     claim.tenant_id, new_status, context.correlation_id());
             }
         } else {
-            update.execute(context,
-                           "UPDATE messaging.messages SET status = 'delivery_pending', "
-                           "provider_message_id = coalesce(?, provider_message_id), "
-                           "last_status_at = clock_timestamp(), next_status_poll_at = "
-                           "clock_timestamp() + (? * interval '1 second'), lease_owner = NULL, "
-                           "lease_expires_at = NULL, last_error_code = ? WHERE id = ?",
-                           observation.provider_message_id, config_.status_poll_interval_seconds,
-                           observation.raw_status, claim.id);
+            update.execute(
+                context,
+                "UPDATE messaging.messages SET status = 'delivery_pending', "
+                "provider_message_id = coalesce(?, provider_message_id), "
+                "last_status_at = clock_timestamp(), next_status_poll_at = "
+                "clock_timestamp() + (?::bigint * interval '1 second'), lease_owner = NULL, "
+                "lease_expires_at = NULL, last_error_code = ? WHERE id = ?",
+                observation.provider_message_id, config_.status_poll_interval_seconds,
+                observation.raw_status, claim.id);
             if (current.status != "delivery_pending") {
                 insert_worker_event(update, context, "message.status.changed", claim.id,
                                     claim.tenant_id, "delivery_pending", context.correlation_id());
