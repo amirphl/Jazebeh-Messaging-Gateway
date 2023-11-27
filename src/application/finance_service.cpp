@@ -149,7 +149,9 @@ std::string FinanceService::post_message_operation(
 }
 
 nlohmann::json FinanceService::reconcile(const OperationContext& context) const {
-    const auto wallets = database_.execute(
+    auto transaction = database_.begin(context);
+    transaction.execute(context, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const auto wallets = transaction.execute(
         context,
         "WITH derived AS (SELECT a.tenant_id, a.kind, "
         "sum(e.debit_toman - e.credit_toman)::numeric AS balance "
@@ -169,7 +171,16 @@ nlohmann::json FinanceService::reconcile(const OperationContext& context) const 
                 {{"type", "wallet_projection"}, {"tenant_id", row["tenant_id"].as<std::string>()}});
         }
     }
-    const auto journals = database_.execute(
+    const auto missing_wallets = transaction.execute(
+        context,
+        "SELECT DISTINCT a.tenant_id FROM finance.accounts a "
+        "JOIN finance.entries e ON e.account_id = a.id "
+        "LEFT JOIN finance.wallets w ON w.tenant_id = a.tenant_id WHERE w.tenant_id IS NULL");
+    for (const auto& row : missing_wallets) {
+        discrepancies.push_back(
+            {{"type", "missing_wallet"}, {"tenant_id", row["tenant_id"].as<std::string>()}});
+    }
+    const auto journals = transaction.execute(
         context,
         "SELECT j.id FROM finance.journals j LEFT JOIN finance.entries e ON e.journal_id = j.id "
         "GROUP BY j.id HAVING count(e.id) = 0 OR sum(e.debit_toman) <> sum(e.credit_toman)");
@@ -177,7 +188,7 @@ nlohmann::json FinanceService::reconcile(const OperationContext& context) const 
         discrepancies.push_back(
             {{"type", "unbalanced_journal"}, {"journal_id", row["id"].as<std::string>()}});
     }
-    const auto messages = database_.execute(
+    const auto messages = transaction.execute(
         context,
         "SELECT w.tenant_id FROM finance.wallets w LEFT JOIN ("
         "SELECT tenant_id, sum(reserved_toman)::numeric AS reserved FROM messaging.messages "
@@ -187,6 +198,35 @@ nlohmann::json FinanceService::reconcile(const OperationContext& context) const 
         discrepancies.push_back(
             {{"type", "message_reservation"}, {"tenant_id", row["tenant_id"].as<std::string>()}});
     }
+    const auto allocations = transaction.execute(
+        context,
+        "SELECT m.id FROM messaging.messages m "
+        "LEFT JOIN finance.message_allocations a ON a.message_id = m.id "
+        "LEFT JOIN finance.journals r ON r.id = a.reservation_journal_id "
+        "WHERE a.message_id IS NULL OR a.amount_toman <> m.reserved_toman "
+        "OR r.tenant_id IS DISTINCT FROM m.tenant_id OR r.operation IS DISTINCT FROM 'reservation' "
+        "OR (m.financial_state IN ('charged','released','refunded') AND NOT EXISTS ("
+        "SELECT 1 FROM finance.journals j WHERE j.message_id = m.id AND j.tenant_id = m.tenant_id "
+        "AND j.reserved_delta_toman::numeric = -m.reserved_toman::numeric AND j.operation = "
+        "CASE m.financial_state WHEN 'charged' THEN 'settlement' WHEN 'released' THEN 'release' "
+        "ELSE 'refund' END)) "
+        "OR (m.financial_state = 'reserved' AND EXISTS (SELECT 1 FROM finance.journals j "
+        "WHERE j.message_id = m.id AND j.operation IN ('settlement','release','refund'))) ");
+    for (const auto& row : allocations) {
+        discrepancies.push_back(
+            {{"type", "message_allocation"}, {"message_id", row["id"].as<std::string>()}});
+    }
+    const auto reservations = transaction.execute(
+        context,
+        "SELECT j.id FROM finance.journals j LEFT JOIN finance.message_allocations a "
+        "ON a.reservation_journal_id = j.id WHERE j.operation = 'reservation' "
+        "GROUP BY j.id, j.reserved_delta_toman "
+        "HAVING coalesce(sum(a.amount_toman::numeric), 0) <> j.reserved_delta_toman");
+    for (const auto& row : reservations) {
+        discrepancies.push_back(
+            {{"type", "reservation_allocation"}, {"journal_id", row["id"].as<std::string>()}});
+    }
+    transaction.commit(context);
     return {{"healthy", discrepancies.empty()},
             {"checked_at", "database_clock"},
             {"discrepancies", std::move(discrepancies)}};
@@ -247,17 +287,21 @@ nlohmann::json FinanceService::execute_admin(const OperationContext& context,
         const auto breakdown = input.value("breakdown", nlohmann::json::object());
         auto transaction = database_.begin(context);
         transaction.execute(context, "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
-                            tenant_id + "\x1f" + provider_id + "\x1f" + message_type + "\x1f" +
-                                sender_id + "\x1f" + encoding);
+                            tenant_id + "\x1f" + provider_id);
         const auto overlap = transaction.execute(
             context,
             "SELECT id FROM finance.pricing_rules WHERE tenant_id = ? AND provider_id = ? "
-            "AND channel = 'sms' AND message_type IS NOT DISTINCT FROM NULLIF(?, '') "
-            "AND sender_id IS NOT DISTINCT FROM NULLIF(?, '') AND encoding = ? "
+            "AND channel = 'sms' AND (message_type IS NULL OR NULLIF(?, '') IS NULL OR "
+            "message_type = ?) "
+            "AND (sender_id IS NULL OR NULLIF(?, '') IS NULL OR sender_id = ?) "
+            "AND (encoding = 'any' OR ? = 'any' OR encoding = ?) "
+            "AND ((message_type IS NOT NULL)::int + (sender_id IS NOT NULL)::int + "
+            "(encoding <> 'any')::int) = ((NULLIF(?, '') IS NOT NULL)::int + "
+            "(NULLIF(?, '') IS NOT NULL)::int + (? <> 'any')::int) "
             "AND effective_from < coalesce(NULLIF(?, '')::timestamptz, 'infinity'::timestamptz) "
             "AND coalesce(effective_to, 'infinity'::timestamptz) > ?::timestamptz FOR UPDATE",
-            tenant_id, provider_id, message_type, sender_id, encoding, effective_to,
-            effective_from);
+            tenant_id, provider_id, message_type, message_type, sender_id, sender_id, encoding,
+            encoding, message_type, sender_id, encoding, effective_to, effective_from);
         if (!overlap.empty()) {
             throw ServiceError{409, "pricing_rule_overlap", "an overlapping pricing rule exists"};
         }
