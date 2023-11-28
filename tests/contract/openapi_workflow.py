@@ -23,6 +23,15 @@ tightened = copy.deepcopy(spec)
 tightened["components"]["schemas"]["SendMessageRequest"]["properties"]["body"]["maxLength"] = 899
 assert any("maxLength tightened" in change
            for change in checker["breaking_changes"](spec, tightened))
+required = copy.deepcopy(spec)
+required["components"]["schemas"]["SendMessageRequest"]["required"].append("message_type")
+assert checker["breaking_changes"](spec, required), "adding a required request field is breaking"
+response_changed = copy.deepcopy(spec)
+response_changed["paths"]["/messages"]["post"]["responses"]["202"]["content"]["application/json"]["schema"] = {"type": "integer"}
+assert checker["breaking_changes"](spec, response_changed), "changing a success response is breaking"
+new_parameter = copy.deepcopy(spec)
+new_parameter["paths"]["/messages"]["post"]["parameters"].append({"name": "required-header", "in": "header", "required": True, "schema": {"type": "string"}})
+assert checker["breaking_changes"](spec, new_parameter)
 with tempfile.TemporaryDirectory() as directory:
     checker["publish"](ROOT / "openapi/openapi-v1.yaml", directory)
     assert (Path(directory) / "openapi-v1.yaml").read_bytes() == (ROOT / "openapi/openapi-v1.yaml").read_bytes()
