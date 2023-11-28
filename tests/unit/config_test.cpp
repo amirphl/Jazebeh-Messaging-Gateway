@@ -70,6 +70,14 @@ TEST(ConfigTest, RejectsUnknownAndMistypedOverrides) {
     EXPECT_THROW(load(development_config(), {{"JAZEBEH__DATABASE__PASSWORD", "secret"}}), Error);
 }
 
+TEST(ConfigTest, KafkaLatestOffsetIsDevelopmentOnly) {
+    EXPECT_EQ(load(development_config(), {{"JAZEBEH__KAFKA__INITIAL_OFFSET", "latest"}})
+                  .kafka.initial_offset,
+              "latest");
+    EXPECT_THROW(load(development_config(), {{"JAZEBEH__KAFKA__INITIAL_OFFSET", "invalid"}}),
+                 Error);
+}
+
 TEST(ConfigTest, RejectsInvalidPoolsUrlsAndProviderLimits) {
     EXPECT_THROW(load(development_config(), {{"JAZEBEH__DATABASE__API_POOL_SIZE", "0"}}), Error);
     EXPECT_THROW(load(development_config(), {{"JAZEBEH__APP__PUBLIC_BASE_URL", "not-a-url"}}),
@@ -98,9 +106,8 @@ TEST(ConfigTest, ValidatesAllRolePoolsAcrossDeploymentSlots) {
 }
 
 TEST(ConfigTest, RejectsUnsafeProductionSettings) {
-    const EnvironmentOverrides production{
-        {"JAZEBEH__APP__ENVIRONMENT", "production"},
-        {"JAZEBEH__APP__PUBLIC_BASE_URL", "https://api.jazebeh.ir"}};
+    EnvironmentOverrides production{{"JAZEBEH__APP__ENVIRONMENT", "production"},
+                                    {"JAZEBEH__APP__PUBLIC_BASE_URL", "https://api.jazebeh.ir"}};
     EXPECT_THROW(load(development_config(), production), Error);
 
     auto with_tls = production;
@@ -114,7 +121,7 @@ TEST(ConfigTest, EnabledProviderRequiresSecretAndContractedLimit) {
 
 TEST(ConfigTest, DiagnosticsNeverContainSecrets) {
     SecretFile secret;
-    const EnvironmentOverrides production{
+    EnvironmentOverrides production{
         {"JAZEBEH__APP__ENVIRONMENT", "production"},
         {"JAZEBEH__APP__PUBLIC_BASE_URL", "https://api.jazebeh.ir"},
         {"JAZEBEH__DATABASE__SSLMODE", "verify-full"},
@@ -132,6 +139,8 @@ TEST(ConfigTest, DiagnosticsNeverContainSecrets) {
     const auto diagnostics = safe_diagnostics(config);
     EXPECT_EQ(diagnostics.find("do-not-print-this-secret"), std::string::npos);
     EXPECT_NE(diagnostics.find("password_configured"), std::string::npos);
+    production.emplace("JAZEBEH__KAFKA__INITIAL_OFFSET", "latest");
+    EXPECT_THROW(load(development_config(), production), Error);
 }
 
 TEST(ConfigTest, RedactsCredentialsBodiesAndRecipients) {
