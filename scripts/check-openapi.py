@@ -26,39 +26,47 @@ def resolved(schema, root):
     return schema
 
 
-def schema_changes(old, new, root_old, root_new, location):
+def schema_changes(old, new, root_old, root_new, location, response=False):
     old = resolved(old or {}, root_old)
     new = resolved(new or {}, root_new)
     changes = []
     if old.get("type") != new.get("type") and old.get("type") is not None:
         changes.append(f"{location}: type changed")
     old_enum = old.get("enum")
-    if old_enum is not None and not set(old_enum).issubset(set(new.get("enum", []))):
+    new_enum = new.get("enum")
+    if not response and new_enum is not None and (old_enum is None or not set(old_enum).issubset(set(new_enum))):
         changes.append(f"{location}: enum values removed")
+    if response and old_enum is not None and (new_enum is None or not set(new_enum).issubset(set(old_enum))):
+        changes.append(f"{location}: response enum widened")
     for name, direction in (("minimum", 1), ("exclusiveMinimum", 1), ("minLength", 1),
                             ("minItems", 1), ("maximum", -1), ("exclusiveMaximum", -1),
                             ("maxLength", -1), ("maxItems", -1)):
         if name in old and name in new:
-            if direction == 1 and new[name] > old[name] or direction == -1 and new[name] < old[name]:
+            if (not response and (direction == 1 and new[name] > old[name] or direction == -1 and new[name] < old[name])) or (response and (direction == 1 and new[name] < old[name] or direction == -1 and new[name] > old[name])):
                 changes.append(f"{location}: {name} tightened")
-        elif name in old:
+        elif (response and name in old) or (not response and name in new):
             changes.append(f"{location}: {name} removed")
     old_required = set(old.get("required", []))
-    if not old_required.issubset(set(new.get("required", []))):
+    new_required = set(new.get("required", []))
+    if (response and not old_required.issubset(new_required)) or (not response and not new_required.issubset(old_required)):
         changes.append(f"{location}: required properties changed")
-    for name in old_required:
-        if name in old.get("properties", {}):
-            if name not in new.get("properties", {}):
-                changes.append(f"{location}/{name}: required property removed")
-            else:
-                changes.extend(schema_changes(old["properties"][name], new["properties"][name],
-                                               root_old, root_new, f"{location}/{name}"))
+    old_properties = old.get("properties", {})
+    new_properties = new.get("properties", {})
+    for name, old_property in old_properties.items():
+        if name not in new_properties:
+            if (response and name in old_required) or (not response and new.get("additionalProperties") is False):
+                changes.append(f"{location}/{name}: property removed")
+        else:
+            changes.extend(schema_changes(old_property, new_properties[name], root_old, root_new,
+                                          f"{location}/{name}", response))
+    if not response and old.get("additionalProperties", True) is not False and new.get("additionalProperties") is False:
+        changes.append(f"{location}: additional properties forbidden")
     if "items" in old:
         if "items" not in new:
             changes.append(f"{location}: array items schema removed")
         else:
             changes.extend(schema_changes(old["items"], new["items"], root_old, root_new,
-                                          f"{location}/items"))
+                                          f"{location}/items", response))
     return changes
 
 
@@ -87,6 +95,8 @@ def breaking_changes(old, new):
                     changes.append(f"{method.upper()} {path}: required parameter {key[0]} added")
             old_body = old_operation.get("requestBody")
             new_body = new_operation.get("requestBody")
+            if new_body and new_body.get("required", False) and not (old_body and old_body.get("required", False)):
+                changes.append(f"{method.upper()} {path}: required request body added")
             if old_body:
                 if not new_body:
                     changes.append(f"{method.upper()} {path}: request body removed")
@@ -103,6 +113,16 @@ def breaking_changes(old, new):
             for status, response in old_operation.get("responses", {}).items():
                 if status not in new_operation.get("responses", {}):
                     changes.append(f"{method.upper()} {path}: response {status} removed")
+                    continue
+                old_response = resolved(response, old)
+                new_response = resolved(new_operation["responses"][status], new)
+                for media, definition in old_response.get("content", {}).items():
+                    if media not in new_response.get("content", {}):
+                        changes.append(f"{method.upper()} {path}: response {status} media {media} removed")
+                    else:
+                        changes.extend(schema_changes(definition.get("schema"),
+                            new_response["content"][media].get("schema"), old, new,
+                            f"{method.upper()} {path} response {status} {media}", True))
     return changes
 
 
