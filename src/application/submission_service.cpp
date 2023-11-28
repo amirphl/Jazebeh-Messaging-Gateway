@@ -157,8 +157,9 @@ int SubmissionService::submit_once(const OperationContext& context, const std::s
                     "UPDATE messaging.messages SET status = 'provider_accepted', "
                     "provider_message_id = ?, submitted_at = clock_timestamp(), "
                     "provider_accepted_at = clock_timestamp(), verification_state = 'provisional', "
-                    "next_status_poll_at = clock_timestamp() + (? * interval '1 minute'), "
-                    "verification_deadline = clock_timestamp() + (? * interval '1 minute'), "
+                    "next_status_poll_at = clock_timestamp() + (?::bigint * interval '1 minute'), "
+                    "verification_deadline = clock_timestamp() + (?::bigint * interval '1 "
+                    "minute'), "
                     "lease_owner = NULL, lease_expires_at = NULL, last_error_code = NULL WHERE id "
                     "= ?",
                     result.provider_message_id.value(), config_.first_status_poll_minutes,
@@ -213,7 +214,8 @@ int SubmissionService::submit_once(const OperationContext& context, const std::s
                     update.execute(
                         context,
                         "UPDATE messaging.messages SET status = 'queued', "
-                        "next_attempt_at = clock_timestamp() + (? * interval '1 millisecond'), "
+                        "next_attempt_at = clock_timestamp() + (?::bigint * interval '1 "
+                        "millisecond'), "
                         "lease_owner = NULL, lease_expires_at = NULL, last_error_code = ? "
                         "WHERE id = ?",
                         delay.count(), result.provider_code, message.provider.message_id);
@@ -224,9 +226,10 @@ int SubmissionService::submit_once(const OperationContext& context, const std::s
                 update.execute(
                     context,
                     "UPDATE messaging.messages SET status = 'submission_unknown', "
-                    "next_status_poll_at = clock_timestamp() + (? * interval '1 millisecond'), "
+                    "next_status_poll_at = clock_timestamp() + (?::bigint * interval '1 "
+                    "millisecond'), "
                     "verification_deadline = coalesce(verification_deadline, "
-                    "clock_timestamp() + (? * interval '1 minute')), lease_owner = NULL, "
+                    "clock_timestamp() + (?::bigint * interval '1 minute')), lease_owner = NULL, "
                     "lease_expires_at = NULL, last_error_code = ? WHERE id = ?",
                     config_.reconciliation_delay_ms, config_.verification_minutes,
                     result.provider_code, message.provider.message_id);
