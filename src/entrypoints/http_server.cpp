@@ -173,13 +173,21 @@ std::string HttpServer::client_ip(const drogon::HttpRequestPtr& request) const {
     if (!trusted.contains(peer)) {
         return peer;
     }
-    auto forwarded = request->getHeader("x-forwarded-for");
-    const auto separator = forwarded.find(',');
-    if (separator != std::string::npos) {
-        forwarded = forwarded.substr(0, separator);
+    std::vector<std::string> chain;
+    std::stringstream forwarded{request->getHeader("x-forwarded-for")};
+    while (std::getline(forwarded, proxy, ',')) {
+        proxy = trimmed(proxy);
+        if (!valid_ip(proxy)) {
+            return peer;
+        }
+        chain.push_back(proxy);
     }
-    forwarded = trimmed(forwarded);
-    return valid_ip(forwarded) ? forwarded : peer;
+    for (const auto& address : std::views::reverse(chain)) {
+        if (!trusted.contains(address)) {
+            return address;
+        }
+    }
+    return chain.empty() ? peer : chain.front();
 }
 
 drogon::HttpResponsePtr HttpServer::json_response(const nlohmann::json& document,
@@ -371,36 +379,49 @@ void HttpServer::register_protected(const std::string& path, const drogon::HttpM
             }
             drogon::HttpResponsePtr response;
             try {
-                auto identity = identity_.authenticate(context, request->getHeader("x-api-key"));
-                if (!identity) {
-                    response = problem_response(401, "invalid_api_key",
-                                                "API key is missing or invalid", context);
-                } else if (!identity->has_scope(scope)) {
-                    response = problem_response(403, "missing_scope",
-                                                "API key lacks the required scope", context);
+                auto [ip_rate, ip_burst] = identity_.default_ip_rate_limit(context);
+                if (ip_rate == 0) {
+                    ip_rate = static_cast<int>(config_.default_ip_requests_per_second);
+                    ip_burst = static_cast<int>(config_.default_ip_burst);
+                }
+                const auto ip_limit =
+                    rate_limiter_.consume_ip(context, client_ip(request), ip_rate, ip_burst);
+                if (!ip_limit.allowed) {
+                    response =
+                        problem_response(429, "rate_limit_exceeded", "request rate limit exceeded",
+                                         context, ip_limit.retry_after_seconds);
+                    response->addHeader("X-RateLimit-Limit", std::to_string(ip_limit.limit));
+                    response->addHeader("X-RateLimit-Remaining",
+                                        std::to_string(ip_limit.remaining));
                 } else {
-                    context.set_tenant_identity(identity->tenant_id);
-                    auto [ip_rate, ip_burst] = identity_.default_ip_rate_limit(context);
-                    if (ip_rate == 0) {
-                        ip_rate = static_cast<int>(config_.default_ip_requests_per_second);
-                        ip_burst = static_cast<int>(config_.default_ip_burst);
-                    }
-                    const auto limit = rate_limiter_.consume_request(
-                        context, *identity, client_ip(request), ip_rate, ip_burst);
-                    if (!limit.allowed) {
-                        response = problem_response(429, "rate_limit_exceeded",
-                                                    "request rate limit exceeded", context,
-                                                    limit.retry_after_seconds);
-                        response->addHeader("X-RateLimit-Limit", std::to_string(limit.limit));
-                        response->addHeader("X-RateLimit-Remaining",
-                                            std::to_string(limit.remaining));
+                    auto identity =
+                        identity_.authenticate(context, request->getHeader("x-api-key"));
+                    if (!identity) {
+                        response = problem_response(401, "invalid_api_key",
+                                                    "API key is missing or invalid", context);
+                    } else if (!identity->has_scope(scope)) {
+                        response = problem_response(403, "missing_scope",
+                                                    "API key lacks the required scope", context);
                     } else {
-                        auto span = telemetry_.start_span(context, "http." + path);
-                        auto result = handler(context, request);
-                        response = json_response(result.body, result.status, &context);
-                        response->addHeader("X-RateLimit-Limit", std::to_string(limit.limit));
-                        response->addHeader("X-RateLimit-Remaining",
-                                            std::to_string(limit.remaining));
+                        context.set_tenant_identity(identity->tenant_id);
+                        auto limit = rate_limiter_.consume_key(context, *identity);
+                        limit.limit = std::min(limit.limit, ip_limit.limit);
+                        limit.remaining = std::min(limit.remaining, ip_limit.remaining);
+                        if (!limit.allowed) {
+                            response = problem_response(429, "rate_limit_exceeded",
+                                                        "request rate limit exceeded", context,
+                                                        limit.retry_after_seconds);
+                            response->addHeader("X-RateLimit-Limit", std::to_string(limit.limit));
+                            response->addHeader("X-RateLimit-Remaining",
+                                                std::to_string(limit.remaining));
+                        } else {
+                            auto span = telemetry_.start_span(context, "http." + path);
+                            auto result = handler(context, request);
+                            response = json_response(result.body, result.status, &context);
+                            response->addHeader("X-RateLimit-Limit", std::to_string(limit.limit));
+                            response->addHeader("X-RateLimit-Remaining",
+                                                std::to_string(limit.remaining));
+                        }
                     }
                 }
             } catch (const ServiceError& error) {
