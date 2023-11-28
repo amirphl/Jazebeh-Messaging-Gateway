@@ -51,6 +51,7 @@ TEST(DatabasePool, DeterministicPricingValidatesSegmentsAndUsesCheckedArithmetic
     input.segment_count = 3;
     const auto quote = pricing.quote(transaction, context, input);
     EXPECT_EQ(quote.amount_toman, 75);
+    EXPECT_TRUE(quote.rule_id.empty());
     EXPECT_EQ(quote.rule_version, "test-v1");
     EXPECT_EQ(quote.breakdown["segment_count"], 3);
     input.segment_count = 0;
