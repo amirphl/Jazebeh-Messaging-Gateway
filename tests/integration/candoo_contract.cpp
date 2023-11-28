@@ -134,6 +134,18 @@ TEST_F(CandooContract, DistinguishesRejectionHttpErrorsAndRetryableLimits) {
     EXPECT_EQ(provider->submit(context, {limited})[0].outcome, ProviderOutcome::retryable_failure);
 }
 
+TEST_F(CandooContract, RedisFailureBeforeSubmissionIsRetryable) {
+    auto unavailable = *redis;
+    unavailable.port = 1;
+    RedisRateLimiter unavailable_limiter{unavailable, config::RateLimit{}, *config};
+    CandooAdapter provider{*config, unavailable_limiter};
+    const auto context = OperationContext::create(std::chrono::seconds{5});
+    const auto result = provider.submit(context, {make_message(205)});
+    ASSERT_EQ(result.size(), 1);
+    EXPECT_EQ(result[0].outcome, ProviderOutcome::retryable_failure);
+    EXPECT_EQ(result[0].provider_code, "rate_limiter_unavailable");
+}
+
 TEST_F(CandooContract, PartialMalformedTimeoutAndLostResponsesAreAmbiguous) {
     auto provider = adapter();
     for (const auto& body :
