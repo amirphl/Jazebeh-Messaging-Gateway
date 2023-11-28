@@ -40,7 +40,7 @@ def request(port, method, path, document=None, key=None, idempotency=None, expec
         raw = error.read()
         status, response_headers = error.code, error.headers
     if status != expected:
-        raise RuntimeError(f"{method} {path}: expected {expected}, got {status}")
+        raise RuntimeError(f"{method} {path}: expected {expected}, got {status}: {raw.decode(errors='replace')}")
     try:
         document = json.loads(raw) if raw else None
     except json.JSONDecodeError:
@@ -98,7 +98,7 @@ def main():
         other = create_tenant("api-b", 1000)
         sender = admin_json("sender-upsert", {"provider_number": "982100009999", "label": "API sender"})
         admin_json("sender-assign", {"tenant_id": tenant, "sender_id": sender["sender_id"]})
-        full = create_key(tenant, "full", ["messages:send", "messages:read", "senders:read", "account:read"])
+        full = create_key(tenant, "full", ["messages:send", "messages:read", "senders:read", "account:read", "reports:read", "inbound:read"])
         send_only = create_key(tenant, "send-only", ["messages:send"])
         other_key = create_key(other, "other", ["messages:read"])["api_key"]
         unpriced = admin_json("tenant-create", {"name": "unpriced-tenant"})["tenant_id"]
@@ -138,8 +138,11 @@ def main():
 
         process = start_api()
         message = {"client_message_id": "api-single-1", "sender_id": sender["sender_id"],
-                   "recipient": "+989121234567", "body": "API acceptance test", "message_type": "otp"}
+                   "recipient": "+989121234567", "body": "API acceptance test\nsecond line", "message_type": "otp"}
         idem = "api-idempotency-0001"
+        for field in ("retry_count", "validity_period_seconds"):
+            request(port, "POST", "/v1/messages", dict(message, body="integer regression", delivery_options={field: 4294967296}),
+                    api_key, "large-integer-idem", expected=422)
         request(port, "POST", "/v1/messages", dict(message, sender_id=unpriced_sender["sender_id"]),
                 unpriced_key, "unpriced-idem-001", expected=422)
         assert sql(f"SELECT count(*) FROM messaging.messages WHERE tenant_id = '{unpriced}'") == "0"
@@ -156,6 +159,23 @@ def main():
         request(port, "GET", f"/v1/messages/{message_id}", key=other_key, expected=404)
         detail = request(port, "GET", f"/v1/messages/{message_id}", key=api_key)[1]
         assert detail["status"] == "accepted" and detail["reserved_amount_toman"] == 25
+        report_from = sql("SELECT integration.rfc3339(clock_timestamp() - interval '1 day')")
+        report_to = sql("SELECT integration.rfc3339(clock_timestamp() + interval '1 day')")
+        report_range = f"?from={report_from}&to={report_to}"
+        report = request(port, "GET", "/v1/reports/messages" + report_range, key=api_key)[1]
+        assert [item["message_id"] for item in report["items"]] == [message_id]
+        summary = request(port, "GET", "/v1/reports/summary" + report_range + "&granularity=total", key=api_key)[1]
+        assert summary["buckets"][0]["total_messages"] == 1
+        sql("INSERT INTO archive.catalog(partition_name, range_start, range_end, target_uri, status) "
+            "VALUES ('report-test', clock_timestamp() - interval '1 day', clock_timestamp() + interval '1 day', 'test', 'archived')")
+        sql(f"INSERT INTO archive.messages(id, tenant_id, accepted_at, client_message_id, client_reference, sender_id, recipient, body, message_type, status, verification_state, financial_state, provider_id, provider_message_id, reserved_toman, charged_toman, refunded_toman, delivered_at, partition_name) "
+            f"SELECT m.id, m.tenant_id, m.accepted_at, r.client_message_id, m.client_reference, m.sender_id, m.recipient, m.body, m.message_type, m.status, m.verification_state, m.financial_state, m.provider_id, m.provider_message_id, m.reserved_toman, m.charged_toman, m.refunded_toman, m.delivered_at, 'report-test' FROM messaging.messages m JOIN messaging.message_registry r ON r.id=m.id WHERE m.id='{message_id}'")
+        assert len(request(port, "GET", "/v1/reports/messages" + report_range, key=api_key)[1]["items"]) == 1
+        assert request(port, "GET", "/v1/reports/summary" + report_range + "&granularity=total", key=api_key)[1]["buckets"][0]["total_messages"] == 1
+        sql("DELETE FROM archive.messages WHERE partition_name = 'report-test'")
+        sql("DELETE FROM archive.catalog WHERE partition_name = 'report-test'")
+        request(port, "GET", "/v1/inbound-messages", key=api_key)
+        request(port, "GET", "/v1/reports/summary?from=2020-01-01T00%3A00%3A00Z&to=2030-01-01T00%3A00%3A00Z&granularity=total", key=api_key, expected=400)
         balance = request(port, "GET", "/v1/account/balance", key=api_key)[1]
         assert balance["available_amount_toman"] == 75 and balance["reserved_amount_toman"] == 25
         assert "T" in balance["as_of"] and balance["as_of"].endswith("Z")
@@ -194,6 +214,9 @@ def main():
         request(port, "GET", "/docs")
 
         snapshot_before = sql(f"SELECT pricing_rule_version || '/' || reserved_toman || '/' || pricing_breakdown::text FROM messaging.messages WHERE id = '{message_id}'")
+        mutation = subprocess.run(["psql", "-q", "-h", "127.0.0.1", "-p", "15432", "-U", "jazebeh_app", "-d", database,
+                                   "-v", "ON_ERROR_STOP=1", "-c", f"UPDATE messaging.messages SET reserved_toman = reserved_toman + 1 WHERE id = '{message_id}'"], capture_output=True)
+        assert mutation.returncode != 0, "accepted price snapshot was mutable"
         sql(f"UPDATE finance.pricing_rules SET amount_per_segment_toman = 30, rule_version = 'api-test-v2', breakdown = '{{\"revision\":2}}' WHERE tenant_id = '{tenant}'")
         snapshot_after = sql(f"SELECT pricing_rule_version || '/' || reserved_toman || '/' || pricing_breakdown::text FROM messaging.messages WHERE id = '{message_id}'")
         assert snapshot_after == snapshot_before == "api-test-v1/25/{}"
@@ -256,7 +279,7 @@ def main():
         listing = admin_json("api-key-list", {"tenant_id": tenant})["items"]
         old = next(item for item in listing if item["api_key_id"] == full["api_key_id"])
         assert isinstance(old["last_used_at"], str)
-        assert set(old["scopes"]) == {"messages:send", "messages:read", "senders:read", "account:read"}
+        assert set(old["scopes"]) == {"messages:send", "messages:read", "senders:read", "account:read", "reports:read", "inbound:read"}
         rotated = admin_json("api-key-rotate", {"api_key_id": old["api_key_id"], "prefix": old["prefix"]})
         request(port, "GET", "/v1/account/balance", key=api_key, expected=401)
         api_key = rotated["api_key"]
@@ -308,6 +331,9 @@ def main():
                 extra_headers={"X-Forwarded-For": "203.0.113.10"})
         request(second_port, "GET", "/v1/account/balance", key=second_account_key, expected=429,
                 extra_headers={"X-Forwarded-For": "203.0.113.20"})
+        time.sleep(1.1)
+        request(port, "GET", "/v1/account/balance", key="invalid", expected=401)
+        request(second_port, "GET", "/v1/account/balance", key="invalid", expected=429)
 
         for running in (process, second_process):
             running.send_signal(signal.SIGTERM)
@@ -324,6 +350,11 @@ def main():
                 extra_headers={"X-Forwarded-For": "203.0.113.20"})
         request(second_port, "GET", "/v1/account/balance", key=second_account_key, expected=429,
                 extra_headers={"X-Forwarded-For": "203.0.113.10"})
+        time.sleep(1.1)
+        request(port, "GET", "/v1/account/balance", key=api_key,
+                extra_headers={"X-Forwarded-For": "198.51.100.1, 203.0.113.30"})
+        request(second_port, "GET", "/v1/account/balance", key=second_account_key, expected=429,
+                extra_headers={"X-Forwarded-For": "198.51.100.2, 203.0.113.30"})
         second_process.send_signal(signal.SIGTERM)
         second_process.communicate(timeout=10)
         processes.remove(second_process)
