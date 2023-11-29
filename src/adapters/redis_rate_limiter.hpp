@@ -46,6 +46,8 @@ class RedisRateLimiter {
     };
     [[nodiscard]] RateLimitResult consume(const OperationContext& context,
                                           const std::vector<Bucket>& buckets);
+    [[nodiscard]] RateLimitResult consume_provider_window(const OperationContext& context,
+                                                          int message_count, bool request);
 
     struct Impl;
     std::unique_ptr<Impl> impl_;
