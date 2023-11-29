@@ -553,6 +553,8 @@ void validate(const Config& config) {
             "verification_minutes");
     validate_positive(config.candoo.connect_timeout_ms, "candoo.connect_timeout_ms");
     validate_positive(config.candoo.request_timeout_ms, "candoo.request_timeout_ms");
+    validate_positive(config.candoo.reconciliation_max_age_hours,
+                      "candoo.reconciliation_max_age_hours");
     require(config.candoo.max_http_retries >= 0, "candoo.max_http_retries cannot be negative");
     validate_positive(config.candoo.retry_base_ms, "candoo.retry_base_ms");
     require(config.candoo.retry_max_ms >= config.candoo.retry_base_ms,
