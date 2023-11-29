@@ -38,6 +38,7 @@ def main():
         "JAZEBEH__OBSERVABILITY__ENABLED": "false",
         "JAZEBEH__KAFKA__BROKERS": "127.0.0.1:19094",
         "JAZEBEH__KAFKA__CONSUMER_GROUP_PREFIX": database,
+        "JAZEBEH__KAFKA__INITIAL_OFFSET": "latest",
         "JAZEBEH__REDIS__HOST": "127.0.0.1", "JAZEBEH__REDIS__PORT": "16379",
         "JAZEBEH__CANDOO__ENABLED": "true", "JAZEBEH__CANDOO__API_KEY_FILE": str(api_key_file),
         "JAZEBEH__CANDOO__MAX_MESSAGES_PER_SECOND": "100",
@@ -186,6 +187,8 @@ def main():
         sql(f"UPDATE integration.outbox SET lease_owner = NULL, lease_expires_at = NULL WHERE aggregate_id = '{delivered}'")
         start("outbox-relay")
         wait_for(delivered, "status", "provider_accepted")
+        assert sql(f"SELECT verification_deadline >= provider_accepted_at + interval '59 minutes' FROM messaging.messages WHERE id = '{delivered}'") == "t"
+        assert sql(f"SELECT next_status_poll_at >= provider_accepted_at + interval '59 seconds' FROM messaging.messages WHERE id = '{delivered}'") == "t"
         submit_payload = json.loads(sql(f"SELECT payload::text FROM integration.outbox WHERE aggregate_id = '{delivered}' AND event_type = 'message.submit.requested'"))
         assert set(submit_payload) <= {"event_id", "message_id", "tenant_id", "accepted_at", "correlation_id", "trace_id"}
         assert submit_payload["message_id"] == delivered
@@ -200,6 +203,11 @@ def main():
 
         failed = send("failed", "MOCK_FAILED")
         wait_for(failed, "status", "provider_accepted")
+        # Another message's reservation must not permit a second finalization.
+        duplicate = (f"SELECT finance.post_journal('{tenant}', 'settlement', 'second-settlement', "
+                     f"0, -25, '{{}}', '{delivered}')")
+        run(["psql", "-h", "127.0.0.1", "-p", "15432", "-U", "jazebeh_app", "-d", database,
+             "-v", "ON_ERROR_STOP=1", "-Atc", duplicate], expected=1)
         force_status(failed)
         wait_for(failed, "financial_state", "refunded", timeout=75)
         assert sql(f"SELECT count(*) FROM finance.journals WHERE message_id = '{failed}' AND operation = 'refund'") == "1"
@@ -235,13 +243,14 @@ def main():
         assert sql(f"SELECT count(*) FROM integration.outbox WHERE aggregate_id = '{delivered}' AND event_type = 'message.submit.requested'") == str(submit_events)
         assert sql(f"SELECT count(*) FROM provider.attempts WHERE message_id = '{delivered}'") == attempt_count
         invalid_event_id = sql("SELECT gen_random_uuid()")
-        sql(f"INSERT INTO integration.outbox(id, event_type, aggregate_id, partition_key, payload) VALUES ('{invalid_event_id}', 'message.submit.requested', '{delivered}', '{delivered}', '{{}}')")
+        invalid_payload = json.dumps({"event_id": invalid_event_id})
+        sql(f"INSERT INTO integration.outbox(id, event_type, aggregate_id, partition_key, payload) VALUES ('{invalid_event_id}', 'message.submit.requested', '{delivered}', '{delivered}', '{invalid_payload}')")
         invalid_deadline = time.time() + 20
         while time.time() < invalid_deadline:
-            if sql("SELECT count(*) FROM integration.dead_letters WHERE reason_code = 'invalid_event'") != "0":
+            if sql(f"SELECT count(*) FROM integration.dead_letters WHERE reason_code = 'invalid_event' AND event_id = '{invalid_event_id}'") != "0":
                 break
             time.sleep(0.2)
-        assert sql("SELECT count(*) FROM integration.dead_letters WHERE reason_code = 'invalid_event'") == "1"
+        assert sql(f"SELECT count(*) FROM integration.dead_letters WHERE reason_code = 'invalid_event' AND event_id = '{invalid_event_id}'") == "1"
 
         deadline = time.time() + 20
         while time.time() < deadline and sql("SELECT count(*) FROM messaging.inbound_messages") != "2":
