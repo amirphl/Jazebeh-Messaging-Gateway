@@ -139,15 +139,25 @@ struct KafkaConsumer::Impl {
     bool closed{false};
 };
 
+// Copies keep the public constructor consistent with the other client adapters.
+// NOLINTNEXTLINE(modernize-pass-by-value)
 KafkaConsumer::KafkaConsumer(const config::Kafka& config, const std::string& consumer_name,
                              const std::vector<std::string>& topics)
-    : impl_{std::make_unique<Impl>()} {
+    : impl_{std::make_unique<Impl>()},
+      config_{config},
+      consumer_name_{consumer_name},
+      topics_{topics} {
+    connect();
+}
+
+void KafkaConsumer::connect() {
+    const auto& config = config_;
     auto* client_config = rd_kafka_conf_new();
     if (client_config == nullptr) {
         throw std::runtime_error{"cannot allocate Kafka consumer configuration"};
     }
     apply_security(client_config, config);
-    set_config(client_config, "group.id", config.consumer_group_prefix + "-" + consumer_name);
+    set_config(client_config, "group.id", config.consumer_group_prefix + "-" + consumer_name_);
     set_config(client_config, "enable.auto.commit", "false");
     set_config(client_config, "auto.offset.reset", config.initial_offset);
     set_config(client_config, "allow.auto.create.topics", "false");
@@ -157,8 +167,9 @@ KafkaConsumer::KafkaConsumer(const config::Kafka& config, const std::string& con
         rd_kafka_conf_destroy(client_config);
         throw std::runtime_error{"cannot create Kafka consumer"};
     }
-    auto* list = rd_kafka_topic_partition_list_new(static_cast<int>(topics.size()));
-    for (const auto& topic : topics) {
+    impl_->closed = false;
+    auto* list = rd_kafka_topic_partition_list_new(static_cast<int>(topics_.size()));
+    for (const auto& topic : topics_) {
         rd_kafka_topic_partition_list_add(list, topic.c_str(), RD_KAFKA_PARTITION_UA);
     }
     if (rd_kafka_subscribe(impl_->consumer, list) != RD_KAFKA_RESP_ERR_NO_ERROR) {
@@ -170,6 +181,13 @@ KafkaConsumer::KafkaConsumer(const config::Kafka& config, const std::string& con
 }
 
 KafkaConsumer::~KafkaConsumer() { close(); }
+
+void KafkaConsumer::reset() {
+    close();
+    // On retry, never skip an uncommitted first event for a fresh test group.
+    config_.initial_offset = "earliest";
+    connect();
+}
 
 std::unique_ptr<KafkaMessage> KafkaConsumer::poll(const OperationContext& context,
                                                   const std::chrono::milliseconds timeout) {
@@ -212,6 +230,47 @@ std::string KafkaMessage::key() const {
 }
 std::string KafkaMessage::payload() const {
     return std::string{static_cast<const char*>(message_->payload), message_->len};
+}
+int KafkaMessage::partition() const { return message_->partition; }
+std::int64_t KafkaMessage::offset() const { return message_->offset; }
+bool KafkaMessage::seek_for_retry() noexcept {
+    auto* offsets = rd_kafka_topic_partition_list_new(1);
+    if (offsets == nullptr) {
+        return false;
+    }
+    auto* item = rd_kafka_topic_partition_list_add(offsets, rd_kafka_topic_name(message_->rkt),
+                                                   message_->partition);
+    if (item == nullptr) {
+        rd_kafka_topic_partition_list_destroy(offsets);
+        return false;
+    }
+    item->offset = message_->offset;
+    auto* error = rd_kafka_seek_partitions(consumer_, offsets, 3000);
+    const bool success = error == nullptr && item->err == RD_KAFKA_RESP_ERR_NO_ERROR;
+    if (error != nullptr) {
+        rd_kafka_error_destroy(error);
+    }
+    rd_kafka_topic_partition_list_destroy(offsets);
+    return success;
+}
+void KafkaMessage::preserve_retry_offset() noexcept {
+    if (rd_kafka_assignment_lost(consumer_) != 0) {
+        return;
+    }
+    auto* offsets = rd_kafka_topic_partition_list_new(1);
+    if (offsets == nullptr) {
+        return;
+    }
+    auto* item = rd_kafka_topic_partition_list_add(offsets, rd_kafka_topic_name(message_->rkt),
+                                                   message_->partition);
+    if (item == nullptr) {
+        rd_kafka_topic_partition_list_destroy(offsets);
+        return;
+    }
+    item->offset = message_->offset;
+    // This commits the failing offset itself, so the record is read again.
+    static_cast<void>(rd_kafka_commit(consumer_, offsets, 0));
+    rd_kafka_topic_partition_list_destroy(offsets);
 }
 void KafkaMessage::commit(const OperationContext& context) {
     context.throw_if_cancelled();
