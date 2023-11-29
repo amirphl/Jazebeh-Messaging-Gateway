@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -80,6 +81,7 @@ DependencyStatus KafkaCheck::check(const OperationContext& context) noexcept {
         kafka_set(config.get(), "socket.timeout.ms",
                   std::to_string(timeout_ms(context, config_.connect_timeout_ms)));
         kafka_set(config.get(), "log_level", "0");
+        kafka_set(config.get(), "allow.auto.create.topics", "false");
         rd_kafka_conf_set_log_cb(config.get(), ignore_kafka_log);
         if (!config_.username.empty()) {
             kafka_set(config.get(), "sasl.mechanism", config_.sasl_mechanism);
@@ -103,7 +105,7 @@ DependencyStatus KafkaCheck::check(const OperationContext& context) noexcept {
         static_cast<void>(transferred_config);
 
         const rd_kafka_metadata_t* metadata = nullptr;
-        const auto result = rd_kafka_metadata(client.get(), 0, nullptr, &metadata,
+        const auto result = rd_kafka_metadata(client.get(), 1, nullptr, &metadata,
                                               timeout_ms(context, config_.connect_timeout_ms));
         if (result != RD_KAFKA_RESP_ERR_NO_ERROR || metadata == nullptr ||
             metadata->broker_cnt <= 0) {
@@ -112,7 +114,18 @@ DependencyStatus KafkaCheck::check(const OperationContext& context) noexcept {
             }
             return unavailable(std::string{name()});
         }
+        std::set<std::string> required{"jazebeh.message.submit", "jazebeh.message.status.changed",
+                                       "jazebeh.integration.dead-letter"};
+        for (int index = 0; index < metadata->topic_cnt; ++index) {
+            const auto& topic = metadata->topics[index];
+            if (topic.err == RD_KAFKA_RESP_ERR_NO_ERROR && topic.partition_cnt > 0) {
+                required.erase(topic.topic);
+            }
+        }
         rd_kafka_metadata_destroy(metadata);
+        if (!required.empty()) {
+            return unavailable(std::string{name()});
+        }
         context.throw_if_cancelled();
         return available(std::string{name()}, "metadata available");
     } catch (const std::exception&) {
