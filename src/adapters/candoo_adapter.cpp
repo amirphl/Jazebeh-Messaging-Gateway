@@ -7,6 +7,7 @@
 #include <cctype>
 #include <condition_variable>
 #include <functional>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <set>
@@ -40,7 +41,21 @@ std::int64_t integer_value(const nlohmann::json& value, const std::string_view f
     if (!item.is_number_integer() && !item.is_number_unsigned()) {
         throw std::invalid_argument{"invalid provider integer field"};
     }
+    if (item.is_number_unsigned() &&
+        item.get<std::uint64_t>() >
+            static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+        throw std::invalid_argument{"provider integer out of range"};
+    }
     return item.get<std::int64_t>();
+}
+
+int integer_value_int(const nlohmann::json& value, const std::string_view field,
+                      const bool required = true) {
+    const auto number = integer_value(value, field, required);
+    if (number < std::numeric_limits<int>::min() || number > std::numeric_limits<int>::max()) {
+        throw std::invalid_argument{"provider integer out of range"};
+    }
+    return static_cast<int>(number);
 }
 
 nlohmann::json response_array(const std::string& body) {
@@ -69,9 +84,8 @@ std::vector<ProviderStatus> parse_statuses(const std::string& body) {
             throw std::invalid_argument{"missing provider status"};
         }
         status.raw_status = item["status"].get<std::string>();
-        status.raw_code = item.contains("statusCode")
-                              ? static_cast<int>(integer_value(item, "statusCode"))
-                              : -999;
+        status.raw_code =
+            item.contains("statusCode") ? integer_value_int(item, "statusCode") : -999;
         if (item.contains("receivedDate") && item["receivedDate"].is_string()) {
             status.provider_observed_at = item["receivedDate"].get<std::string>();
         }
@@ -167,16 +181,9 @@ struct CandooAdapter::Impl {
     }
 
     HttpResult request(const OperationContext& context, drogon::HttpMethod method,
-                       const std::string& path, const std::string& body, const bool rate_request) {
+                       const std::string& path, const std::string& body, const int message_count) {
         if (!circuit.allow_request()) {
             throw ServiceError{503, "provider_circuit_open", "Candoo circuit breaker is open"};
-        }
-        if (rate_request) {
-            const auto limit = rate_limiter.consume_provider_request(context);
-            if (!limit.allowed) {
-                throw ServiceError{503, "provider_rate_limited",
-                                   "Candoo request limit is exhausted"};
-            }
         }
         auto permit = acquire(context);
         std::unique_ptr<CURL, std::function<void(CURL*)>> client_owner{
@@ -194,15 +201,12 @@ struct CandooAdapter::Impl {
             headers, &curl_slist_free_all};
         const auto url = config.base_url + path;
         std::string response_body;
-        const auto timeout_ms =
-            std::min<std::int64_t>(context.remaining().count(), config.request_timeout_ms);
         curl_easy_setopt(client, CURLOPT_URL, url.c_str());
         curl_easy_setopt(client, CURLOPT_HTTPHEADER, headers);
         curl_easy_setopt(client, CURLOPT_WRITEFUNCTION, append_response);
         curl_easy_setopt(client, CURLOPT_WRITEDATA, &response_body);
         curl_easy_setopt(client, CURLOPT_CONNECTTIMEOUT_MS,
                          static_cast<long>(config.connect_timeout_ms));
-        curl_easy_setopt(client, CURLOPT_TIMEOUT_MS, static_cast<long>(timeout_ms));
         curl_easy_setopt(client, CURLOPT_NOSIGNAL, 1L);
         curl_easy_setopt(client, CURLOPT_SSL_VERIFYPEER, 1L);
         curl_easy_setopt(client, CURLOPT_SSL_VERIFYHOST, 2L);
@@ -216,6 +220,20 @@ struct CandooAdapter::Impl {
         } else {
             curl_easy_setopt(client, CURLOPT_HTTPGET, 1L);
         }
+        const auto limit = message_count > 0 ? rate_limiter.consume_provider(context, message_count)
+                                             : rate_limiter.consume_provider_request(context);
+        if (!limit.allowed) {
+            throw ServiceError{503, "provider_rate_limited", "Candoo request limit is exhausted"};
+        }
+        context.throw_if_cancelled();
+        const auto timeout_ms =
+            std::min<std::int64_t>(context.remaining().count(), config.request_timeout_ms);
+        if (timeout_ms <= 0) {
+            context.throw_if_cancelled();
+            throw ServiceError{503, "provider_not_transmitted",
+                               "Candoo deadline expired before transmission"};
+        }
+        curl_easy_setopt(client, CURLOPT_TIMEOUT_MS, static_cast<long>(timeout_ms));
         const auto result = curl_easy_perform(client);
         if (result != CURLE_OK) {
             circuit.record_failure();
@@ -267,18 +285,6 @@ std::vector<ProviderSubmission> CandooAdapter::submit(
         }
         return result;
     };
-    RateLimitResult limit;
-    try {
-        limit = impl_->rate_limiter.consume_provider(context, static_cast<int>(messages.size()));
-    } catch (const ServiceError& error) {
-        if (error.code() == "rate_limiter_unavailable" || error.code() == "invalid_rate_limit") {
-            return failure(ProviderOutcome::retryable_failure, error.code());
-        }
-        throw;
-    }
-    if (!limit.allowed) {
-        return failure(ProviderOutcome::retryable_failure, "provider_rate_limited");
-    }
     auto request = nlohmann::json::array();
     for (const auto& message : messages) {
         request.push_back({{"srcNum", message.sender_number},
@@ -291,9 +297,11 @@ std::vector<ProviderSubmission> CandooAdapter::submit(
     }
     HttpResult response;
     try {
-        response = impl_->request(context, drogon::Post, "/api/v3.0.1/send", request.dump(), false);
+        response = impl_->request(context, drogon::Post, "/api/v3.0.1/send", request.dump(),
+                                  static_cast<int>(messages.size()));
     } catch (const ServiceError& error) {
-        if (error.code() == "provider_circuit_open" || error.code() == "rate_limiter_unavailable") {
+        if (error.code() == "provider_circuit_open" || error.code() == "rate_limiter_unavailable" ||
+            error.code() == "provider_rate_limited" || error.code() == "invalid_rate_limit") {
             return failure(ProviderOutcome::retryable_failure, error.code());
         }
         throw;
@@ -301,8 +309,11 @@ std::vector<ProviderSubmission> CandooAdapter::submit(
     if (!response.transport_ok) {
         return failure(ProviderOutcome::ambiguous, "response_lost");
     }
-    if (response.status == 401 || response.status == 403 || response.status == 429 ||
-        response.status == 408 || response.status >= 500) {
+    if (response.status == 408 || response.status >= 500) {
+        return failure(ProviderOutcome::ambiguous, "http_" + std::to_string(response.status),
+                       response.status);
+    }
+    if (response.status == 401 || response.status == 403 || response.status == 429) {
         return failure(ProviderOutcome::retryable_failure,
                        "http_" + std::to_string(response.status), response.status);
     }
@@ -334,9 +345,12 @@ std::vector<ProviderSubmission> CandooAdapter::submit(
             }
             const auto& item = found->second;
             const auto status = item.value("status", std::string{});
-            const auto status_code = static_cast<int>(integer_value(item, "statusCode", false));
+            const auto status_code = integer_value_int(item, "statusCode", false);
             if (status == "ACCEPTED" && status_code == 200) {
                 const auto provider_id = integer_value(item, "messageId");
+                if (provider_id <= 0) {
+                    throw std::invalid_argument{"invalid provider message ID"};
+                }
                 result.push_back(ProviderSubmission{.message_id = message.message_id,
                                                     .outcome = ProviderOutcome::accepted,
                                                     .provider_message_id = provider_id,
@@ -372,7 +386,7 @@ std::vector<ProviderStatus> CandooAdapter::status_by_customer(
     const auto path = std::string{"/api/v3.0.1/get-status-customer-id"} +
                       (archive_date ? "/" + *archive_date : "");
     const auto response =
-        impl_->request(context, drogon::Post, path, nlohmann::json(customer_ids).dump(), true);
+        impl_->request(context, drogon::Post, path, nlohmann::json(customer_ids).dump(), 0);
     if (!response.transport_ok) {
         throw ServiceError{503, "provider_transport_" + response.body,
                            "Candoo status transport failed"};
@@ -398,7 +412,7 @@ std::vector<ProviderStatus> CandooAdapter::status_by_message(
     const auto path = std::string{archive_date ? "/api/v3.0.1/get-status-archive/" + *archive_date
                                                : "/api/v3.0.1/get-status"};
     const auto response =
-        impl_->request(context, drogon::Post, path, nlohmann::json(message_ids).dump(), true);
+        impl_->request(context, drogon::Post, path, nlohmann::json(message_ids).dump(), 0);
     if (!response.transport_ok) {
         throw ServiceError{503, "provider_transport_" + response.body,
                            "Candoo status transport failed"};
@@ -421,15 +435,15 @@ InboundPage CandooAdapter::inbound(const OperationContext& context, const int pa
     }
     const auto path = "/api/v3.0.1/inbound-messages?page=" + std::to_string(page) +
                       "&size=" + std::to_string(size) + "&fromId=" + std::to_string(from_id);
-    const auto response = impl_->request(context, drogon::Get, path, {}, true);
+    const auto response = impl_->request(context, drogon::Get, path, {}, 0);
     if (!response.transport_ok || response.status != 200) {
         throw ServiceError{503, "provider_inbound_unavailable", "Candoo inbound lookup failed"};
     }
     try {
         const auto document = nlohmann::json::parse(response.body);
         InboundPage result;
-        result.current_page = static_cast<int>(integer_value(document, "currentPage"));
-        result.total_pages = static_cast<int>(integer_value(document, "totalPages"));
+        result.current_page = integer_value_int(document, "currentPage");
+        result.total_pages = integer_value_int(document, "totalPages");
         if (!document.contains("inboundMessages") || !document["inboundMessages"].is_array()) {
             throw std::invalid_argument{"missing inbound messages"};
         }
@@ -448,7 +462,7 @@ InboundPage CandooAdapter::inbound(const OperationContext& context, const int pa
 }
 
 std::string CandooAdapter::balance(const OperationContext& context) {
-    const auto response = impl_->request(context, drogon::Get, "/api/v3.0.1/balance", {}, true);
+    const auto response = impl_->request(context, drogon::Get, "/api/v3.0.1/balance", {}, 0);
     if (!response.transport_ok || response.status != 200) {
         throw ServiceError{503, "provider_balance_unavailable", "Candoo balance lookup failed"};
     }
