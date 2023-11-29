@@ -36,6 +36,10 @@ class KafkaMessage {
     [[nodiscard]] std::string topic() const;
     [[nodiscard]] std::string key() const;
     [[nodiscard]] std::string payload() const;
+    [[nodiscard]] int partition() const;
+    [[nodiscard]] std::int64_t offset() const;
+    void preserve_retry_offset() noexcept;
+    [[nodiscard]] bool seek_for_retry() noexcept;
     void commit(const OperationContext& context);
 
    private:
@@ -53,11 +57,16 @@ class KafkaConsumer {
 
     [[nodiscard]] std::unique_ptr<KafkaMessage> poll(const OperationContext& context,
                                                      std::chrono::milliseconds timeout);
+    void reset();
     void close();
 
    private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
+    config::Kafka config_;
+    std::string consumer_name_;
+    std::vector<std::string> topics_;
+    void connect();
 };
 
 }  // namespace jazebeh
