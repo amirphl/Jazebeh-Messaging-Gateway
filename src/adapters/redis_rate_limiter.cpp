@@ -59,6 +59,27 @@ end
 return {allowed and 1 or 0, minimum_remaining or 0, maximum_retry}
 )lua";
 
+constexpr std::string_view provider_window_script = R"lua(
+local now_parts = redis.call('TIME')
+local now = now_parts[1] * 1000 + math.floor(now_parts[2] / 1000)
+for i, key in ipairs(KEYS) do
+    redis.call('ZREMRANGEBYSCORE', key, '-inf', now - 1000)
+    if redis.call('ZCARD', key) + tonumber(ARGV[i * 2]) > tonumber(ARGV[i * 2 - 1]) then
+        return {0, 0, 1000}
+    end
+end
+for i, key in ipairs(KEYS) do
+    local count = tonumber(ARGV[i * 2])
+    for j = 1, count do
+        local sequence = redis.call('INCR', key .. ':sequence')
+        redis.call('ZADD', key, now, tostring(sequence))
+    end
+    redis.call('PEXPIRE', key, 2000)
+    redis.call('PEXPIRE', key .. ':sequence', 2000)
+end
+return {1, 0, 0}
+)lua";
+
 }  // namespace
 
 struct RedisRateLimiter::Impl {
@@ -180,28 +201,50 @@ RateLimitResult RedisRateLimiter::consume_provider(const OperationContext& conte
         throw ServiceError{422, "provider_batch_exceeds_limit",
                            "provider batch must fit the configured messages-per-second limit"};
     }
-    std::vector<Bucket> buckets{
-        {.name = "candoo:messages",
-         .rate = static_cast<int>(provider_config_.max_messages_per_second),
-         .burst = static_cast<int>(provider_config_.max_messages_per_second),
-         .cost = message_count}};
-    if (provider_config_.max_requests_per_second > 0) {
-        buckets.push_back({.name = "candoo:requests",
-                           .rate = static_cast<int>(provider_config_.max_requests_per_second),
-                           .burst = static_cast<int>(provider_config_.max_requests_per_second),
-                           .cost = 1});
-    }
-    return consume(context, buckets);
+    return consume_provider_window(context, message_count,
+                                   provider_config_.max_requests_per_second > 0);
 }
 
 RateLimitResult RedisRateLimiter::consume_provider_request(const OperationContext& context) {
     if (provider_config_.max_requests_per_second == 0) {
         return RateLimitResult{.allowed = true, .remaining = 0, .retry_after_seconds = 0};
     }
-    return consume(context, {{.name = "candoo:requests",
-                              .rate = static_cast<int>(provider_config_.max_requests_per_second),
-                              .burst = static_cast<int>(provider_config_.max_requests_per_second),
-                              .cost = 1}});
+    return consume_provider_window(context, 0, true);
+}
+
+RateLimitResult RedisRateLimiter::consume_provider_window(const OperationContext& context,
+                                                          const int message_count,
+                                                          const bool request) {
+    context.throw_if_cancelled();
+    std::vector<std::string> keys;
+    std::vector<std::string> arguments;
+    if (message_count > 0) {
+        keys.emplace_back("jazebeh:provider-window:messages");
+        arguments.push_back(std::to_string(provider_config_.max_messages_per_second));
+        arguments.push_back(std::to_string(message_count));
+    }
+    if (request) {
+        keys.emplace_back("jazebeh:provider-window:requests");
+        arguments.push_back(std::to_string(provider_config_.max_requests_per_second));
+        arguments.emplace_back("1");
+    }
+    try {
+        const auto result = impl_->client->eval<std::vector<long long>>(
+            provider_window_script, keys.begin(), keys.end(), arguments.begin(), arguments.end());
+        if (result.size() != 3) {
+            throw ServiceError{503, "rate_limiter_unavailable",
+                               "rate limiter returned an invalid result"};
+        }
+        context.throw_if_cancelled();
+        return {.allowed = result[0] == 1,
+                .remaining = 0,
+                .retry_after_seconds = result[2] > 0 ? 1 : 0};
+    } catch (const ServiceError&) {
+        throw;
+    } catch (const std::exception&) {
+        throw ServiceError{503, "rate_limiter_unavailable",
+                           "Redis cannot safely enforce the required provider rate limit"};
+    }
 }
 
 }  // namespace jazebeh
