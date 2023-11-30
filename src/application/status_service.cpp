@@ -32,6 +32,27 @@ int StatusService::poll_once(const OperationContext& context, const std::string&
         return 0;
     }
     auto transaction = database_.begin(context);
+    const auto expired = transaction.execute(
+        context,
+        "WITH candidates AS (SELECT m.id, m.accepted_at FROM messaging.messages m "
+        "WHERE m.status = 'submission_unknown' AND m.financial_state = 'reserved' "
+        "AND (m.lease_expires_at IS NULL OR m.lease_expires_at < clock_timestamp()) "
+        "AND coalesce((SELECT max(a.started_at) FROM provider.attempts a WHERE a.message_id = "
+        "m.id), "
+        "m.accepted_at) <= clock_timestamp() - (?::bigint * interval '1 hour') "
+        "ORDER BY m.accepted_at, m.id FOR UPDATE SKIP LOCKED LIMIT 100) "
+        "UPDATE messaging.messages m SET status = 'manual_review', verification_state = "
+        "'manual_review', "
+        "finance_review = true, next_status_poll_at = NULL, last_error_code = "
+        "'reconciliation_expired', "
+        "lease_owner = NULL, lease_expires_at = NULL FROM candidates c "
+        "WHERE m.id = c.id AND m.accepted_at = c.accepted_at RETURNING m.id, m.tenant_id",
+        config_.reconciliation_max_age_hours);
+    for (const auto& row : expired) {
+        insert_worker_event(transaction, context, "message.status.changed",
+                            row["id"].as<std::string>(), row["tenant_id"].as<std::string>(),
+                            "manual_review", context.correlation_id());
+    }
     const auto rows = transaction.execute(
         context,
         std::string{"WITH candidates AS (SELECT id, accepted_at FROM messaging.messages "} +
@@ -176,18 +197,22 @@ int StatusService::poll_once(const OperationContext& context, const std::string&
                                     claim.tenant_id, new_status, context.correlation_id());
             }
         } else {
+            const auto* const next_status =
+                current.status == "submission_unknown" && !observation.provider_message_id
+                    ? "submission_unknown"
+                    : "delivery_pending";
             update.execute(
                 context,
-                "UPDATE messaging.messages SET status = 'delivery_pending', "
+                "UPDATE messaging.messages SET status = ?, "
                 "provider_message_id = coalesce(?, provider_message_id), "
                 "last_status_at = clock_timestamp(), next_status_poll_at = "
                 "clock_timestamp() + (?::bigint * interval '1 second'), lease_owner = NULL, "
                 "lease_expires_at = NULL, last_error_code = ? WHERE id = ?",
-                observation.provider_message_id, config_.status_poll_interval_seconds,
+                next_status, observation.provider_message_id, config_.status_poll_interval_seconds,
                 observation.raw_status, claim.id);
-            if (current.status != "delivery_pending") {
+            if (current.status != next_status) {
                 insert_worker_event(update, context, "message.status.changed", claim.id,
-                                    claim.tenant_id, "delivery_pending", context.correlation_id());
+                                    claim.tenant_id, next_status, context.correlation_id());
             }
         }
         update.commit(context);
