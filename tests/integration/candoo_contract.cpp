@@ -146,10 +146,30 @@ TEST_F(CandooContract, RedisFailureBeforeSubmissionIsRetryable) {
     EXPECT_EQ(result[0].provider_code, "rate_limiter_unavailable");
 }
 
+TEST_F(CandooContract, ServerErrorAfterSubmissionIsAmbiguous) {
+    auto provider = adapter();
+    const auto context = OperationContext::create(std::chrono::seconds{5});
+    auto message = make_message(206);
+    message.recipient = "989000000500";
+    const auto result = provider->submit(context, {message});
+    ASSERT_EQ(result.size(), 1);
+    EXPECT_EQ(result[0].outcome, ProviderOutcome::ambiguous);
+    EXPECT_EQ(result[0].http_status, 500);
+}
+
+TEST_F(CandooContract, OversizedStatusCodeIsRejected) {
+    auto provider = adapter();
+    const auto context = OperationContext::create(std::chrono::seconds{5});
+    ASSERT_EQ(provider->submit(context, {make_message(207, "MOCK_STATUS_OVERFLOW")})[0].outcome,
+              ProviderOutcome::accepted);
+    EXPECT_THROW(static_cast<void>(provider->status_by_customer(context, {207}, std::nullopt)),
+                 ServiceError);
+}
+
 TEST_F(CandooContract, PartialMalformedTimeoutAndLostResponsesAreAmbiguous) {
     auto provider = adapter();
-    for (const auto& body :
-         {"MOCK_MISSING", "MOCK_MALFORMED", "MOCK_UNPARSEABLE", "MOCK_TIMEOUT", "MOCK_LOSS"}) {
+    for (const auto& body : {"MOCK_MISSING", "MOCK_MALFORMED", "MOCK_BAD_ID", "MOCK_UNPARSEABLE",
+                             "MOCK_TIMEOUT", "MOCK_LOSS"}) {
         const auto context = OperationContext::create(std::chrono::seconds{5});
         const auto result = provider->submit(context, {make_message(300, body)});
         ASSERT_EQ(result.size(), 1) << body;
