@@ -5,6 +5,19 @@
 #include "application/worker_repository.hpp"
 
 namespace jazebeh {
+namespace {
+
+bool lock_singleton(SqlTransaction& transaction, const OperationContext& context,
+                    const std::string& role, const std::string& owner) {
+    return !transaction
+                .execute(context,
+                         "SELECT role FROM integration.process_leases WHERE role = ? AND owner = ? "
+                         "AND expires_at > clock_timestamp() FOR UPDATE",
+                         role, owner)
+                .empty();
+}
+
+}  // namespace
 
 HousekeepingService::HousekeepingService(const Database& database, FinanceService& finance,
                                          IInboundProvider* inbound_provider, config::Finance config,
@@ -20,10 +33,6 @@ int HousekeepingService::recover_once(const OperationContext& context, const std
     transaction.execute(context,
                         "UPDATE integration.outbox SET lease_owner = NULL, lease_expires_at = NULL "
                         "WHERE published_at IS NULL AND lease_expires_at < clock_timestamp()");
-    transaction.execute(context,
-                        "UPDATE messaging.messages SET status = 'queued', lease_owner = NULL, "
-                        "lease_expires_at = NULL WHERE status = 'accepted' "
-                        "AND accepted_at < clock_timestamp() - interval '1 minute'");
     transaction.execute(
         context,
         "UPDATE messaging.messages SET lease_owner = NULL, lease_expires_at = NULL "
@@ -74,9 +83,12 @@ int HousekeepingService::recover_once(const OperationContext& context, const std
 
 int HousekeepingService::refund_once(const OperationContext& context, const std::string& owner) {
     if (!acquire_singleton(database_, context, "refund-worker", owner)) {
-        return 0;
+        return -1;
     }
     auto transaction = database_.begin(context);
+    if (!lock_singleton(transaction, context, "refund-worker", owner)) {
+        return -1;
+    }
     const auto rows = transaction.execute(
         context,
         "WITH tenant_choice AS (SELECT tenant_id FROM messaging.messages "
@@ -95,11 +107,18 @@ int HousekeepingService::refund_once(const OperationContext& context, const std:
         "RETURNING m.id, m.tenant_id, m.reserved_toman, m.status",
         config_.refund_min_age_hours, config_.refund_min_age_hours, owner);
     transaction.commit(context);
+    if (rows.empty()) {
+        release_singleton(database_, context, "refund-worker", owner);
+        return 0;
+    }
     int refunded = 0;
     for (const auto& row : rows) {
         const auto id = row["id"].as<std::string>();
         const auto tenant_id = row["tenant_id"].as<std::string>();
         auto update = database_.begin(context);
+        if (!lock_singleton(update, context, "refund-worker", owner)) {
+            return -1;
+        }
         const auto current = update.execute(
             context,
             "SELECT financial_state FROM messaging.messages WHERE id = ? AND lease_owner = ? "
@@ -146,6 +165,9 @@ int HousekeepingService::inbound_once(const OperationContext& context, const std
             break;
         }
         auto transaction = database_.begin(context);
+        if (!lock_singleton(transaction, context, "inbound-sync-worker", owner)) {
+            return stored;
+        }
         for (const auto& item : result.items) {
             last_id = std::max(last_id, item.provider_message_id);
             const auto assignment = transaction.execute(
