@@ -13,6 +13,7 @@ class InboxService {
    private:
     const Database& database_;
     KafkaConsumer& consumer_;
+    bool needs_reset_{false};
 };
 
 }  // namespace jazebeh
