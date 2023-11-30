@@ -127,6 +127,7 @@ struct WorkerService::Impl {
     std::chrono::steady_clock::time_point last_recovery{};
     std::chrono::steady_clock::time_point last_inbound{};
     std::optional<std::chrono::system_clock::time_point> last_refund;
+    bool refund_pending{false};
 };
 
 WorkerService::WorkerService(const Role role, const config::Config& config,
@@ -160,10 +161,15 @@ void WorkerService::run_once(JobContext& context) {
         impl_->housekeeping->inbound_once(context.operation(), impl_->owner);
         impl_->last_inbound = now;
     }
-    if (impl_->housekeeping && impl_->role == Role::refund_worker &&
-        refund_due(impl_->config.finance, impl_->last_refund)) {
-        impl_->housekeeping->refund_once(context.operation(), impl_->owner);
-        impl_->last_refund = std::chrono::system_clock::now();
+    if (impl_->housekeeping && impl_->role == Role::refund_worker) {
+        if (refund_due(impl_->config.finance, impl_->last_refund)) {
+            impl_->refund_pending = true;
+        }
+        if (impl_->refund_pending &&
+            impl_->housekeeping->refund_once(context.operation(), impl_->owner) == 0) {
+            impl_->refund_pending = false;
+            impl_->last_refund = std::chrono::system_clock::now();
+        }
     }
 }
 
