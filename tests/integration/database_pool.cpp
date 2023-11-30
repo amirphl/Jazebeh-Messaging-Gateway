@@ -4,6 +4,7 @@
 #include <chrono>
 #include <future>
 #include <limits>
+#include <thread>
 
 #include "adapters/postgresql.hpp"
 #include "adapters/redis_rate_limiter.hpp"
@@ -96,6 +97,19 @@ TEST(DatabasePool, ProviderLimitsAreAtomicAcrossIndependentClients) {
     right = std::async(std::launch::async, consume_request, std::ref(request_second));
     ready.arrive_and_wait();
     EXPECT_NE(left.get(), right.get());
+}
+
+TEST(DatabasePool, ProviderLimitCoversTheEntireRollingSecond) {
+    config::Redis redis;
+    redis.port = 16379;
+    config::Candoo provider;
+    provider.max_messages_per_second = 2;
+    RedisRateLimiter limiter{redis, config::RateLimit{}, provider};
+    std::this_thread::sleep_for(2100ms);
+    auto context = OperationContext::create(10s);
+    ASSERT_TRUE(limiter.consume_provider(context, 2).allowed);
+    std::this_thread::sleep_for(600ms);
+    EXPECT_FALSE(limiter.consume_provider(context, 1).allowed);
 }
 }  // namespace
 }  // namespace jazebeh
