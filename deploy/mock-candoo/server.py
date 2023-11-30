@@ -123,6 +123,7 @@ class CandooHandler(BaseHTTPRequestHandler):
                 "MOCK_FAILED": 3,
                 "MOCK_BLACKLISTED": 4,
                 "MOCK_PROVIDER_REJECTED": 7,
+                "MOCK_STATUS_OVERFLOW": 4294967297,
             }.get(body, 1)
             with self.store_lock:
                 self.submissions[customer_id] = (provider_id, status_code)
@@ -135,6 +136,8 @@ class CandooHandler(BaseHTTPRequestHandler):
             results = results[1:]
         if any(str(message.get("body", "")) == "MOCK_MALFORMED" for message in messages):
             results[-1].pop("status", None)
+        if any(str(message.get("body", "")) == "MOCK_BAD_ID" for message in messages):
+            results[-1]["messageId"] = 0
         results.reverse()
         bodies = {str(message.get("body", "")) for message in messages}
         if "MOCK_UNPARSEABLE" in bodies:
