@@ -190,6 +190,10 @@ python3 scripts/dev/smoke.py
 
 The API listens on `127.0.0.1:8080`. Outbox relay, submit worker, status worker, inbound sync worker, refund worker, and admin health listeners use ports 8081 through 8086 respectively. Every role supports `/health/live`, `/health/ready`, and `/version`. Readiness checks PostgreSQL, Kafka, and Redis; liveness does not depend on them. `GET /internal/runtime/sample` demonstrates explicit controller → application → dependency context propagation and returns a trace ID.
 
+For production, provision the three Kafka topics before starting application roles. Run `scripts/provision-kafka-topics.sh <bootstrap-server> <client-properties-file>` with Kafka's `kafka-topics.sh` on `PATH` and a protected client properties file containing the broker's SASL/TLS admin settings. The command creates missing topics with 12 partitions and one replica; it does not change existing topics. Kafka readiness requires all three topics to have partitions.
+
+The relay retries failed Kafka publications and retains them in the unpublished metrics. Outbox rows dead-lettered by older releases remain excluded from automatic delivery: inspect `integration.dead_letters` and reconcile any previous publication before an operator clears `dead_lettered_at` and its lease for a safe retry. An acknowledgement lost before marking can cause a duplicate. Ordering is maintained within an event type when prior records are visible to the relay; Kafka does not order separate topics or guarantee order around an acknowledgement timeout followed by a retry. Consumers must deduplicate by event ID. Malformed-event dead letters retain the Kafka topic, partition, and offset without retaining the payload; Kafka retention limits how long the source remains available.
+
 View structured request logs and exported telemetry:
 
 ```bash
