@@ -45,6 +45,7 @@ def main():
         "JAZEBEH__CANDOO__MAX_REQUESTS_PER_SECOND": "100",
         "JAZEBEH__CANDOO__REQUEST_TIMEOUT_MS": "300",
         "JAZEBEH__CANDOO__RECONCILIATION_DELAY_MS": "100",
+        "JAZEBEH__CANDOO__RECONCILIATION_MAX_AGE_HOURS": "1",
         "JAZEBEH__CANDOO__RETRY_BASE_MS": "1", "JAZEBEH__CANDOO__RETRY_MAX_MS": "5",
         "JAZEBEH__CANDOO__FIRST_STATUS_POLL_MINUTES": "1",
         "JAZEBEH__CANDOO__STATUS_POLL_INTERVAL_SECONDS": "1",
@@ -164,6 +165,24 @@ def main():
             sql(f"UPDATE messaging.messages SET next_status_poll_at = clock_timestamp(), "
                 f"verification_deadline = clock_timestamp() - interval '1 second' WHERE id = '{message_id}'")
 
+        # A failed inbox transaction must be retried before later offsets can pass it.
+        sql("CREATE FUNCTION integration.fail_inbox_test() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected inbox failure'; END $$")
+        sql("CREATE TRIGGER fail_inbox_test BEFORE INSERT ON integration.inbox FOR EACH ROW EXECUTE FUNCTION integration.fail_inbox_test()")
+        retry_first = send("inbox-retry-first", "inbox retry first")
+        retry_second = send("inbox-retry-second", "inbox retry second")
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            if sql(f"SELECT count(*) FROM integration.outbox WHERE aggregate_id IN ('{retry_first}', '{retry_second}') AND published_at IS NOT NULL") == "2":
+                break
+            time.sleep(0.2)
+        else:
+            raise RuntimeError("inbox failure test events were not published")
+        time.sleep(3)
+        sql("DROP TRIGGER fail_inbox_test ON integration.inbox")
+        sql("DROP FUNCTION integration.fail_inbox_test()")
+        wait_for(retry_first, "status", "provider_accepted", timeout=25)
+        wait_for(retry_second, "status", "provider_accepted", timeout=25)
+
         for named_role, named_process in list(processes):
             if named_role == "outbox-relay":
                 named_process.send_signal(signal.SIGTERM)
@@ -179,6 +198,20 @@ def main():
             time.sleep(0.2)
         assert sql(f"SELECT published_at IS NULL FROM integration.outbox WHERE aggregate_id = '{delivered}'") == "t"
         assert sql(f"SELECT status FROM messaging.messages WHERE id = '{delivered}'") == "accepted"
+        # A long broker outage must not permanently suppress an accepted event.
+        sql(f"UPDATE integration.outbox SET attempts = 19, lease_owner = NULL, lease_expires_at = NULL WHERE aggregate_id = '{delivered}'")
+        deadline = time.time() + 25
+        while time.time() < deadline:
+            if int(sql(f"SELECT attempts FROM integration.outbox WHERE aggregate_id = '{delivered}'")) >= 20:
+                time.sleep(11)
+                break
+            time.sleep(0.2)
+        assert sql(f"SELECT dead_lettered_at IS NULL FROM integration.outbox WHERE aggregate_id = '{delivered}'") == "t"
+        sql(f"UPDATE messaging.messages SET accepted_at = accepted_at - interval '2 minutes' WHERE id = '{delivered}'")
+        time.sleep(35)
+        assert sql(f"SELECT status FROM messaging.messages WHERE id = '{delivered}'") == "accepted"
+        assert sql(f"SELECT count(*) FROM provider.attempts WHERE message_id = '{delivered}'") == "0"
+        sql(f"UPDATE messaging.messages m SET accepted_at = r.accepted_at FROM messaging.message_registry r WHERE m.id = '{delivered}' AND r.id = m.id")
         for named_role, named_process in list(processes):
             if named_role == "outbox-relay":
                 named_process.send_signal(signal.SIGTERM)
@@ -235,11 +268,25 @@ def main():
         assert sql(f"SELECT coalesce(lease_owner, '') FROM messaging.messages WHERE id = '{ambiguous}'") == ""
         assert sql(f"SELECT count(*) FROM finance.journals WHERE message_id = '{ambiguous}' AND operation = 'settlement'") == "1"
 
+        expired = send("expired-ambiguous", "MOCK_PENDING")
+        wait_for(expired, "status", "provider_accepted")
+        sql(f"BEGIN; UPDATE provider.attempts SET started_at = clock_timestamp() - interval '2 hours' WHERE message_id = '{expired}'; "
+            f"UPDATE messaging.messages SET status = 'submission_unknown', provider_customer_id = -1, next_status_poll_at = clock_timestamp() WHERE id = '{expired}'; COMMIT")
+        wait_for(expired, "status", "manual_review")
+        assert sql(f"SELECT financial_state FROM messaging.messages WHERE id = '{expired}'") == "reserved"
+
         submit_events = int(sql(f"SELECT count(*) FROM integration.outbox WHERE aggregate_id = '{delivered}' AND event_type = 'message.submit.requested'"))
         attempt_count = sql(f"SELECT count(*) FROM provider.attempts WHERE message_id = '{delivered}'")
         sql(f"UPDATE integration.outbox SET published_at = NULL, dead_lettered_at = NULL, lease_expires_at = NULL "
             f"WHERE aggregate_id = '{delivered}' AND event_type = 'message.submit.requested'")
-        time.sleep(3)
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            if sql(f"SELECT published_at IS NOT NULL FROM integration.outbox WHERE aggregate_id = '{delivered}' AND event_type = 'message.submit.requested'") == "t":
+                break
+            time.sleep(0.2)
+        else:
+            raise RuntimeError("duplicate event was not republished")
+        time.sleep(2)
         assert sql(f"SELECT count(*) FROM integration.outbox WHERE aggregate_id = '{delivered}' AND event_type = 'message.submit.requested'") == str(submit_events)
         assert sql(f"SELECT count(*) FROM provider.attempts WHERE message_id = '{delivered}'") == attempt_count
         invalid_event_id = sql("SELECT gen_random_uuid()")
@@ -251,6 +298,7 @@ def main():
                 break
             time.sleep(0.2)
         assert sql(f"SELECT count(*) FROM integration.dead_letters WHERE reason_code = 'invalid_event' AND event_id = '{invalid_event_id}'") == "1"
+        assert sql(f"SELECT kafka_partition IS NOT NULL AND kafka_offset IS NOT NULL FROM integration.dead_letters WHERE event_id = '{invalid_event_id}'") == "t"
 
         deadline = time.time() + 20
         while time.time() < deadline and sql("SELECT count(*) FROM messaging.inbound_messages") != "2":
