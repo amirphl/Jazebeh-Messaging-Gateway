@@ -184,7 +184,8 @@ int SubmissionService::submit_once(const OperationContext& context, const std::s
                 update.execute(context,
                                "UPDATE messaging.messages SET status = 'provider_rejected', "
                                "verification_state = 'verified', financial_state = 'released', "
-                               "lease_owner = NULL, lease_expires_at = NULL, "
+                               "terminal_status_at = clock_timestamp(), lease_owner = NULL, "
+                               "lease_expires_at = NULL, "
                                "last_error_code = ?, next_status_poll_at = NULL WHERE id = ?",
                                result.provider_code, message.provider.message_id);
                 insert_worker_event(update, context, "message.status.changed",
@@ -195,8 +196,9 @@ int SubmissionService::submit_once(const OperationContext& context, const std::s
             case ProviderOutcome::retryable_failure: {
                 if (message.attempt_number > config_.max_http_retries) {
                     update.execute(context,
-                                   "UPDATE messaging.messages SET status = 'failed', "
-                                   "verification_state = 'verified', lease_owner = NULL, "
+                                   "UPDATE messaging.messages SET status = 'manual_review', "
+                                   "verification_state = 'manual_review', finance_review = true, "
+                                   "next_status_poll_at = NULL, lease_owner = NULL, "
                                    "lease_expires_at = NULL, "
                                    "last_error_code = 'submission_retries_exhausted' WHERE id = ?",
                                    message.provider.message_id);
@@ -207,8 +209,8 @@ int SubmissionService::submit_once(const OperationContext& context, const std::s
                         "ON CONFLICT DO NOTHING",
                         nlohmann::json{{"message_id", message.provider.message_id}}.dump());
                     insert_worker_event(update, context, "message.status.changed",
-                                        message.provider.message_id, message.tenant_id, "failed",
-                                        context.correlation_id());
+                                        message.provider.message_id, message.tenant_id,
+                                        "manual_review", context.correlation_id());
                 } else {
                     const auto delay = retry_policy_.delay(message.attempt_number);
                     update.execute(
