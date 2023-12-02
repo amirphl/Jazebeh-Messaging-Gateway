@@ -100,8 +100,8 @@ struct WorkerService::Impl {
                 std::make_unique<SubmissionService>(database, finance, candoo.get(), config.candoo);
         }
         if (role == Role::status_worker) {
-            status =
-                std::make_unique<StatusService>(database, finance, candoo.get(), config.candoo);
+            status = std::make_unique<StatusService>(database, finance, candoo.get(), config.candoo,
+                                                     config.app.timezone);
         }
         if (role == Role::submit_worker || role == Role::status_worker ||
             role == Role::inbound_sync_worker || role == Role::refund_worker) {
@@ -126,6 +126,7 @@ struct WorkerService::Impl {
     std::unique_ptr<HousekeepingService> housekeeping;
     std::chrono::steady_clock::time_point last_recovery{};
     std::chrono::steady_clock::time_point last_inbound{};
+    std::optional<std::chrono::steady_clock::time_point> last_reconciliation;
     std::optional<std::chrono::system_clock::time_point> last_refund;
     bool refund_pending{false};
 };
@@ -169,6 +170,12 @@ void WorkerService::run_once(JobContext& context) {
             impl_->housekeeping->refund_once(context.operation(), impl_->owner) == 0) {
             impl_->refund_pending = false;
             impl_->last_refund = std::chrono::system_clock::now();
+        }
+        if (!impl_->last_reconciliation ||
+            now - *impl_->last_reconciliation >= std::chrono::hours{1}) {
+            static_cast<void>(
+                impl_->housekeeping->reconcile_once(context.operation(), impl_->owner));
+            impl_->last_reconciliation = now;
         }
     }
 }
