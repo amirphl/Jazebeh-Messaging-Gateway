@@ -190,10 +190,14 @@ nlohmann::json FinanceService::reconcile(const OperationContext& context) const 
     }
     const auto messages = transaction.execute(
         context,
-        "SELECT w.tenant_id FROM finance.wallets w LEFT JOIN ("
-        "SELECT tenant_id, sum(reserved_toman)::numeric AS reserved FROM messaging.messages "
-        "WHERE financial_state = 'reserved' GROUP BY tenant_id) m ON m.tenant_id = w.tenant_id "
-        "WHERE w.reserved_toman::numeric <> coalesce(m.reserved, 0)");
+        "WITH message_reserved AS (SELECT tenant_id, sum(reserved_toman)::numeric AS reserved "
+        "FROM messaging.messages WHERE financial_state = 'reserved' GROUP BY tenant_id), "
+        "tenants AS (SELECT tenant_id FROM finance.wallets UNION SELECT tenant_id FROM "
+        "message_reserved) "
+        "SELECT t.tenant_id FROM tenants t LEFT JOIN finance.wallets w ON w.tenant_id = "
+        "t.tenant_id "
+        "LEFT JOIN message_reserved m ON m.tenant_id = t.tenant_id "
+        "WHERE w.tenant_id IS NULL OR w.reserved_toman::numeric <> coalesce(m.reserved, 0)");
     for (const auto& row : messages) {
         discrepancies.push_back(
             {{"type", "message_reservation"}, {"tenant_id", row["tenant_id"].as<std::string>()}});
@@ -205,11 +209,25 @@ nlohmann::json FinanceService::reconcile(const OperationContext& context) const 
         "LEFT JOIN finance.journals r ON r.id = a.reservation_journal_id "
         "WHERE a.message_id IS NULL OR a.amount_toman <> m.reserved_toman "
         "OR r.tenant_id IS DISTINCT FROM m.tenant_id OR r.operation IS DISTINCT FROM 'reservation' "
+        "OR m.charged_toman > m.reserved_toman OR m.refunded_toman > m.reserved_toman "
+        "OR (m.financial_state = 'charged' AND m.charged_toman <> m.reserved_toman) "
+        "OR (m.financial_state = 'refunded' AND m.refunded_toman <> m.reserved_toman) "
+        "OR (m.financial_state IN ('reserved', 'released') AND "
+        "(m.charged_toman <> 0 OR m.refunded_toman <> 0)) "
         "OR (m.financial_state IN ('charged','released','refunded') AND NOT EXISTS ("
         "SELECT 1 FROM finance.journals j WHERE j.message_id = m.id AND j.tenant_id = m.tenant_id "
         "AND j.reserved_delta_toman::numeric = -m.reserved_toman::numeric AND j.operation = "
         "CASE m.financial_state WHEN 'charged' THEN 'settlement' WHEN 'released' THEN 'release' "
         "ELSE 'refund' END)) "
+        "OR (m.financial_state = 'charged' AND (a.settlement_journal_id IS NULL OR NOT EXISTS ("
+        "SELECT 1 FROM finance.journals j WHERE j.id = a.settlement_journal_id "
+        "AND j.operation = 'settlement' AND j.message_id = m.id))) "
+        "OR (m.financial_state IN ('released', 'refunded') AND (a.refund_journal_id IS NULL OR "
+        "NOT EXISTS (SELECT 1 FROM finance.journals j WHERE j.id = a.refund_journal_id "
+        "AND j.operation = CASE m.financial_state WHEN 'released' THEN 'release' ELSE 'refund' END "
+        "AND j.message_id = m.id))) "
+        "OR (m.financial_state = 'review' AND NOT EXISTS (SELECT 1 FROM finance.journals j "
+        "WHERE j.message_id = m.id AND j.operation IN ('settlement','release','refund'))) "
         "OR (m.financial_state = 'reserved' AND EXISTS (SELECT 1 FROM finance.journals j "
         "WHERE j.message_id = m.id AND j.operation IN ('settlement','release','refund'))) ");
     for (const auto& row : allocations) {
