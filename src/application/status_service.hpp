@@ -8,7 +8,8 @@ namespace jazebeh {
 class StatusService {
    public:
     StatusService(const Database& database, FinanceService& finance,
-                  IDeliveryStatusProvider* provider, config::Candoo config);
+                  IDeliveryStatusProvider* provider, config::Candoo config,
+                  std::string provider_timezone);
 
     int poll_once(const OperationContext& context, const std::string& owner);
 
@@ -17,6 +18,7 @@ class StatusService {
     FinanceService& finance_;
     IDeliveryStatusProvider* provider_;
     config::Candoo config_;
+    std::string provider_timezone_;
 };
 
 }  // namespace jazebeh
