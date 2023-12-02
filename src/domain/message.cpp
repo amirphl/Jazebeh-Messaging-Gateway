@@ -152,38 +152,44 @@ bool known_message_type(const std::string_view message_type) {
 std::optional<std::string> normalize_provider_status(const std::string_view raw_status,
                                                      const int raw_code) {
     const auto status = uppercase_trimmed(raw_status);
-    if (status == "REJECTED") {
-        return "provider_rejected";
+    std::optional<std::string> from_status;
+    if (status == "DELIVERED") {
+        from_status = "delivered";
+    } else if (status == "FAILED") {
+        from_status = "failed";
+    } else if (status == "BLACKLISTED") {
+        from_status = "blacklisted";
+    } else if (status == "REJECTED") {
+        from_status = "provider_rejected";
+    } else if (status == "PENDING" || status == "ENQUEUED" || status == "NOT FOUND") {
+        from_status = "delivery_pending";
     }
+    std::optional<std::string> from_code;
     switch (raw_code) {
         case 1:
-            return "delivered";
+            from_code = "delivered";
+            break;
         case 3:
-            return "failed";
+            from_code = "failed";
+            break;
         case 4:
-            return "blacklisted";
+            from_code = "blacklisted";
+            break;
         case 7:
-            return "provider_rejected";
+            from_code = "provider_rejected";
+            break;
         case -1:
         case 0:
         case 2:
-            return "delivery_pending";
+            from_code = "delivery_pending";
+            break;
         default:
             break;
     }
-    if (status == "DELIVERED") {
-        return "delivered";
+    if (from_status && from_code && from_status != from_code) {
+        return std::nullopt;
     }
-    if (status == "FAILED") {
-        return "failed";
-    }
-    if (status == "BLACKLISTED") {
-        return "blacklisted";
-    }
-    if (status == "PENDING" || status == "ENQUEUED" || status == "NOT FOUND") {
-        return "delivery_pending";
-    }
-    return std::nullopt;
+    return from_code ? from_code : from_status;
 }
 
 bool refundable_terminal_status(const std::string_view normalized_status) {
