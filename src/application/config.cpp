@@ -294,6 +294,29 @@ void validate_positive(const std::int64_t value, const std::string& field) {
     require(value > 0, field + " must be positive");
 }
 
+void validate_refund_schedule(const std::string& schedule) {
+    std::stringstream input{schedule};
+    std::vector<std::string> fields;
+    std::string field;
+    while (input >> field) {
+        fields.push_back(field);
+    }
+    require(fields.size() == 5 && fields[2] == "*" && fields[3] == "*" && fields[4] == "*",
+            "finance.refund_schedule must contain minute, hour, and three wildcards");
+    const auto valid_field = [](const std::string& value, const int minimum, const int maximum) {
+        if (value == "*") {
+            return true;
+        }
+        int parsed = 0;
+        const auto* const begin = value.data();
+        const auto* const end = value.data() + value.size();
+        const auto [position, error] = std::from_chars(begin, end, parsed);
+        return error == std::errc{} && position == end && parsed >= minimum && parsed <= maximum;
+    };
+    require(valid_field(fields[0], 0, 59) && valid_field(fields[1], 0, 23),
+            "finance.refund_schedule minute or hour is invalid");
+}
+
 std::string_view environment_name(const Environment environment) {
     return environment == Environment::production ? "production" : "development";
 }
@@ -553,6 +576,7 @@ void validate(const Config& config) {
             "verification_minutes");
     validate_positive(config.candoo.connect_timeout_ms, "candoo.connect_timeout_ms");
     validate_positive(config.candoo.request_timeout_ms, "candoo.request_timeout_ms");
+    validate_positive(config.candoo.reconciliation_delay_ms, "candoo.reconciliation_delay_ms");
     validate_positive(config.candoo.reconciliation_max_age_hours,
                       "candoo.reconciliation_max_age_hours");
     require(config.candoo.max_http_retries >= 0, "candoo.max_http_retries cannot be negative");
@@ -566,6 +590,8 @@ void validate(const Config& config) {
     require(config.finance.currency == "TOMAN", "finance.currency must be TOMAN");
     require(config.finance.refund_min_age_hours >= 0,
             "finance.refund_min_age_hours cannot be negative");
+    validate_refund_schedule(config.finance.refund_schedule);
+    require(!config.finance.refund_timezone.empty(), "finance.refund_timezone is required");
     require(config.reporting.default_page_size > 0 &&
                 config.reporting.default_page_size <= config.reporting.max_page_size &&
                 config.reporting.max_page_size <= 1000,
