@@ -84,7 +84,9 @@ max_batch_size = 100
 status_batch_size = 100
 batch_flush_ms = 5
 first_status_poll_minutes = 15
+# Applies independently to active verification and late-correction polling of terminal states.
 status_poll_interval_seconds = 60
+# Allowed range: 15–120 minutes.
 verification_minutes = 60
 connect_timeout_ms = 3000
 request_timeout_ms = 10000
@@ -99,9 +101,12 @@ max_public_batch_size = 1000
 
 [finance]
 currency = "TOMAN"
+# Age starts at the first verified terminal observation and does not restart on later polls.
 refund_min_age_hours = 72
+# Supported form: minute hour * * *; minute/hour may each be a number or *.
 refund_schedule = "0 3 * * *"
 refund_timezone = "Asia/Tehran"
+# This worker also runs daily wallet/ledger/message reconciliation.
 # Pricing policy/rules are stored and versioned in PostgreSQL.
 # Do not configure a hard-coded per-SMS price here.
 
@@ -109,13 +114,15 @@ refund_timezone = "Asia/Tehran"
 default_page_size = 100
 max_page_size = 1000
 max_report_range_days = 366
+# Daily/monthly rollups refresh during the daily worker reconciliation.
 
 [retention]
 hot_message_months = 1
 archive_enabled = false
 archive_safety_days = 14
 keep_reporting_rollups = true
-# Off-server object-storage mount. Pruning is rejected when this is unavailable.
+# Off-server mount for one checksummed JSONL archive per monthly partition.
+# PostgreSQL archive tables serve API reads only after verification.
 archive_root = "/var/lib/jazebeh/archive"
 # No partition may be dropped while archive_enabled=false or before verification.
 
