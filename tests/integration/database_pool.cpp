@@ -65,6 +65,7 @@ TEST(DatabasePool, DeterministicPricingValidatesSegmentsAndUsesCheckedArithmetic
 }
 
 TEST(DatabasePool, ProviderLimitsAreAtomicAcrossIndependentClients) {
+    std::this_thread::sleep_for(2100ms);
     config::Redis redis;
     redis.port = 16379;
     redis.command_timeout_ms = 500;
