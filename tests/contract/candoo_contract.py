@@ -36,8 +36,10 @@ def main():
             "JAZEBEH_TEST_CANDOO_RECIPIENT": args.recipient,
             "JAZEBEH_TEST_CANDOO_MPS": str(args.messages_per_second),
             "JAZEBEH_TEST_CANDOO_RPS": str(args.requests_per_second),
+            "JAZEBEH_TEST_CANDOO_SANDBOX": "true",
         })
-        test_filter = "CandooContract.ValidResponseIsCorrelatedByCustomerIdWhenReversed"
+        test_filter = ("CandooContract.ValidResponseIsCorrelatedByCustomerIdWhenReversed:"
+                       "CandooContract.StatusLookupByCustomerAndMessage")
     else:
         sys.path.insert(0, str(Path(args.mock_script).parent))
         from server import make_server
