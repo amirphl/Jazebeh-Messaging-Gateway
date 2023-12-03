@@ -13,6 +13,7 @@ class HousekeepingService {
 
     int recover_once(const OperationContext& context, const std::string& owner);
     int refund_once(const OperationContext& context, const std::string& owner);
+    int reconcile_once(const OperationContext& context, const std::string& owner);
     int inbound_once(const OperationContext& context, const std::string& owner);
 
    private:
