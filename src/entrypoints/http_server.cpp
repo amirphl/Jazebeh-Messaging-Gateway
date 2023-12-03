@@ -106,7 +106,9 @@ nlohmann::json report_filters(const drogon::HttpRequestPtr& request) {
           "cursor", "granularity", "from_number"}) {
         filters[name] = request->getParameter(name);
     }
-    filters["limit"] = integer_query(request, "limit", 100);
+    if (!request->getParameter("limit").empty()) {
+        filters["limit"] = integer_query(request, "limit", 100);
+    }
     const auto include_body = request->getParameter("include_body");
     if (!include_body.empty() && include_body != "true" && include_body != "false") {
         throw ServiceError{400, "invalid_query_parameter", "include_body must be true or false"};
