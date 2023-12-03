@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <condition_variable>
 #include <functional>
 #include <limits>
@@ -69,16 +70,22 @@ nlohmann::json response_array(const std::string& body) {
     throw std::invalid_argument{"provider response is not an array"};
 }
 
-std::vector<ProviderStatus> parse_statuses(const std::string& body) {
+std::vector<ProviderStatus> parse_statuses(const std::string& body,
+                                           const bool require_customer_id) {
     std::vector<ProviderStatus> result;
     for (const auto& item : response_array(body)) {
         if (!item.is_object()) {
             throw std::invalid_argument{"invalid provider status item"};
         }
         ProviderStatus status;
-        status.customer_id = integer_value(item, "customerId");
+        status.customer_id = item.contains("customerId") && !item["customerId"].is_null()
+                                 ? integer_value(item, "customerId")
+                                 : integer_value(item, "customerId", require_customer_id);
         if (item.contains("messageId") && !item["messageId"].is_null()) {
             status.provider_message_id = integer_value(item, "messageId");
+        }
+        if (!require_customer_id && !status.provider_message_id) {
+            throw std::invalid_argument{"missing provider message ID"};
         }
         if (!item.contains("status") || !item["status"].is_string()) {
             throw std::invalid_argument{"missing provider status"};
@@ -94,6 +101,17 @@ std::vector<ProviderStatus> parse_statuses(const std::string& body) {
     return result;
 }
 
+int archive_date_part(const std::string& date, const std::size_t offset, const std::size_t size) {
+    int result = 0;
+    const auto* const begin = date.data() + offset;
+    const auto* const end = begin + size;
+    const auto [position, error] = std::from_chars(begin, end, result);
+    if (error != std::errc{} || position != end) {
+        throw ServiceError{400, "invalid_archive_date", "archive date must use YYYY-MM-DD"};
+    }
+    return result;
+}
+
 void validate_archive_date(const std::optional<std::string>& date) {
     if (!date) {
         return;
@@ -101,12 +119,31 @@ void validate_archive_date(const std::optional<std::string>& date) {
     if (date->size() != 10 || (*date)[4] != '-' || (*date)[7] != '-') {
         throw ServiceError{400, "invalid_archive_date", "archive date must use YYYY-MM-DD"};
     }
-    for (std::size_t index = 0; index < date->size(); ++index) {
-        if (index == 4 || index == 7) {
-            continue;
+    const std::chrono::year_month_day calendar{
+        std::chrono::year{archive_date_part(*date, 0, 4)},
+        std::chrono::month{static_cast<unsigned int>(archive_date_part(*date, 5, 2))},
+        std::chrono::day{static_cast<unsigned int>(archive_date_part(*date, 8, 2))}};
+    if (!calendar.ok()) {
+        throw ServiceError{400, "invalid_archive_date",
+                           "archive date must be a valid calendar date"};
+    }
+}
+
+void validate_status_correlation(const std::vector<ProviderStatus>& statuses,
+                                 const std::vector<std::int64_t>& requested_ids,
+                                 const bool by_customer) {
+    std::set<std::int64_t> requested{requested_ids.begin(), requested_ids.end()};
+    std::set<std::int64_t> observed;
+    for (const auto& status : statuses) {
+        auto id = status.customer_id;
+        if (!by_customer) {
+            if (!status.provider_message_id) {
+                throw std::invalid_argument{"provider status lacks its message ID"};
+            }
+            id = *status.provider_message_id;
         }
-        if (std::isdigit(static_cast<unsigned char>((*date)[index])) == 0) {
-            throw ServiceError{400, "invalid_archive_date", "archive date must use YYYY-MM-DD"};
+        if (!requested.contains(id) || !observed.insert(id).second) {
+            throw std::invalid_argument{"provider status correlation is invalid"};
         }
     }
 }
@@ -318,10 +355,12 @@ std::vector<ProviderSubmission> CandooAdapter::submit(
                        "http_" + std::to_string(response.status), response.status);
     }
     if (response.status != 200) {
+        const auto outcome =
+            response.status == 400 ? ProviderOutcome::rejected : ProviderOutcome::retryable_failure;
         const auto code = response.body.contains("insufficient credit")
                               ? "insufficient_credit"
                               : "http_" + std::to_string(response.status);
-        return failure(ProviderOutcome::rejected, code, response.status);
+        return failure(outcome, code, response.status);
     }
     try {
         const auto items = response_array(response.body);
@@ -383,8 +422,8 @@ std::vector<ProviderStatus> CandooAdapter::status_by_customer(
     if (customer_ids.empty() || customer_ids.size() > 100) {
         throw ServiceError{422, "invalid_status_batch", "status batch must contain 1 to 100 IDs"};
     }
-    const auto path = std::string{"/api/v3.0.1/get-status-customer-id"} +
-                      (archive_date ? "/" + *archive_date : "");
+    const auto path = archive_date ? "/api/v3.0.1/get-status-archive-customer-id/" + *archive_date
+                                   : "/api/v3.0.1/get-status-customer-id";
     const auto response =
         impl_->request(context, drogon::Post, path, nlohmann::json(customer_ids).dump(), 0);
     if (!response.transport_ok) {
@@ -396,7 +435,9 @@ std::vector<ProviderStatus> CandooAdapter::status_by_customer(
                            "Candoo status lookup returned an error"};
     }
     try {
-        return parse_statuses(response.body);
+        const auto statuses = parse_statuses(response.body, true);
+        validate_status_correlation(statuses, customer_ids, true);
+        return statuses;
     } catch (const std::exception&) {
         throw ServiceError{503, "invalid_provider_status", "Candoo status response is invalid"};
     }
@@ -422,7 +463,9 @@ std::vector<ProviderStatus> CandooAdapter::status_by_message(
                            "Candoo status lookup returned an error"};
     }
     try {
-        return parse_statuses(response.body);
+        const auto statuses = parse_statuses(response.body, false);
+        validate_status_correlation(statuses, message_ids, false);
+        return statuses;
     } catch (const std::exception&) {
         throw ServiceError{503, "invalid_provider_status", "Candoo status response is invalid"};
     }
@@ -444,12 +487,21 @@ InboundPage CandooAdapter::inbound(const OperationContext& context, const int pa
         InboundPage result;
         result.current_page = integer_value_int(document, "currentPage");
         result.total_pages = integer_value_int(document, "totalPages");
+        if (result.current_page != page || result.total_pages < 0 ||
+            (result.total_pages == 0 && page != 0) ||
+            (result.total_pages > 0 && page >= result.total_pages)) {
+            throw std::invalid_argument{"invalid inbound pagination"};
+        }
         if (!document.contains("inboundMessages") || !document["inboundMessages"].is_array()) {
             throw std::invalid_argument{"missing inbound messages"};
         }
         for (const auto& item : document["inboundMessages"]) {
+            const auto provider_message_id = integer_value(item, "messageId");
+            if (provider_message_id <= 0) {
+                throw std::invalid_argument{"invalid inbound message ID"};
+            }
             result.items.push_back(
-                InboundMessage{.provider_message_id = integer_value(item, "messageId"),
+                InboundMessage{.provider_message_id = provider_message_id,
                                .service_number = item.at("serviceNumber").get<std::string>(),
                                .from_number = item.at("mobileNumber").get<std::string>(),
                                .body = item.at("message").get<std::string>(),
