@@ -78,14 +78,23 @@ class CandooHandler(BaseHTTPRequestHandler):
         if self.path == "/api/v3.0.1/send":
             self.submit(document)
             return
+        parsed = urlparse(self.path)
+        if parsed.path == "/__control/status":
+            customer_id = int(document["customerId"])
+            with self.store_lock:
+                provider_id, _ = self.submissions[customer_id]
+                self.submissions[customer_id] = (provider_id, int(document["statusCode"]))
+            self.send_json(200, {"updated": True})
+            return
         status_paths = {
             "/api/v3.0.1/get-status-customer-id": "customer",
             "/api/v3.0.1/get-status": "message",
-            "/api/v3.0.1/get-status-archive": "message",
         }
-        parsed = urlparse(self.path)
-        base = parsed.path.rsplit("/", 1)[0] if parsed.path.count("/") == 4 else parsed.path
-        kind = status_paths.get(base)
+        kind = status_paths.get(parsed.path)
+        if parsed.path.startswith("/api/v3.0.1/get-status-archive-customer-id/"):
+            kind = "customer"
+        elif parsed.path.startswith("/api/v3.0.1/get-status-archive/"):
+            kind = "message"
         if kind:
             self.status(document, kind)
             return
@@ -107,6 +116,9 @@ class CandooHandler(BaseHTTPRequestHandler):
             return
         if "989000000429" in recipients:
             self.send_json(429, {"message": "rate limited"})
+            return
+        if "989000000404" in recipients:
+            self.send_json(404, {"message": "not found"})
             return
         if "989000000500" in recipients:
             self.send_json(500, {"message": "temporary failure"})
@@ -162,20 +174,24 @@ class CandooHandler(BaseHTTPRequestHandler):
         results = []
         for identifier in identifiers:
             found = None
+            response_customer_id = int(identifier) if kind == "customer" else 0
             if kind == "customer":
                 found = self.submissions.get(int(identifier))
             else:
-                found = next(((customer, value) for customer, value in snapshot if value[0] == int(identifier)), None)
+                match = next((value for value in snapshot if value[1][0] == int(identifier)), None)
+                found = match[1] if match else None
+                response_customer_id = match[0] if match else 0
             if found is None:
                 results.append({"customerId": int(identifier) if kind == "customer" else 0,
-                                "messageId": found[0] if found and kind == "message" else None,
-                                "status": "NOT FOUND", "statusCode": -1})
+                                "messageId": int(identifier) if kind == "message" else None,
+                                "status": "NOT FOUND", "statusCode": -1,
+                                "receivedDate": "2026-01-01T00:02:00"})
             else:
                 provider_id, status_code = found
-                results.append({"messageId": provider_id, "customerId": int(identifier),
+                results.append({"messageId": provider_id, "customerId": response_customer_id,
                                 "status": {-1: "NOT FOUND", 0: "ENQUEUED", 1: "DELIVERED", 2: "PENDING",
                                            3: "FAILED", 4: "BLACKLISTED", 7: "REJECTED"}.get(status_code, "UNKNOWN"),
-                                "statusCode": status_code})
+                                "statusCode": status_code, "receivedDate": "2026-01-01T00:02:00"})
         results.reverse()
         self.send_json(200, results)
 
