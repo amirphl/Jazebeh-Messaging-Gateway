@@ -2,6 +2,7 @@
 
 #include <cstdlib>
 #include <future>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -11,20 +12,29 @@
 namespace jazebeh {
 namespace {
 
+std::string environment_or(const char* const name, const char* const fallback) {
+    const auto* const value = std::getenv(name);
+    return value == nullptr ? fallback : value;
+}
+
+std::int64_t require_provider_message_id(const ProviderSubmission& submission) {
+    if (!submission.provider_message_id) {
+        throw std::runtime_error{"accepted submission lacks a provider message ID"};
+    }
+    return *submission.provider_message_id;
+}
+
 ProviderMessage make_message(const std::int64_t customer_id, std::string body = "contract") {
-    return ProviderMessage{.message_id = "message-" + std::to_string(customer_id),
-                           .accepted_at = "2026-01-01T00:00:00Z",
-                           .customer_id = customer_id,
-                           .sender_number = std::getenv("JAZEBEH_TEST_CANDOO_SENDER") == nullptr
-                                                ? "982100009999"
-                                                : std::getenv("JAZEBEH_TEST_CANDOO_SENDER"),
-                           .recipient = std::getenv("JAZEBEH_TEST_CANDOO_RECIPIENT") == nullptr
-                                            ? "989121234567"
-                                            : std::getenv("JAZEBEH_TEST_CANDOO_RECIPIENT"),
-                           .body = std::move(body),
-                           .message_type = 1,
-                           .provider_retry_count = 2,
-                           .validity_period_seconds = 3600};
+    return ProviderMessage{
+        .message_id = "message-" + std::to_string(customer_id),
+        .accepted_at = "2026-01-01T00:00:00Z",
+        .customer_id = customer_id,
+        .sender_number = environment_or("JAZEBEH_TEST_CANDOO_SENDER", "982100009999"),
+        .recipient = environment_or("JAZEBEH_TEST_CANDOO_RECIPIENT", "989121234567"),
+        .body = std::move(body),
+        .message_type = 1,
+        .provider_retry_count = 2,
+        .validity_period_seconds = 3600};
 }
 
 class CandooContract : public testing::Test {
@@ -132,6 +142,11 @@ TEST_F(CandooContract, DistinguishesRejectionHttpErrorsAndRetryableLimits) {
     auto limited = make_message(204);
     limited.recipient = "989000000429";
     EXPECT_EQ(provider->submit(context, {limited})[0].outcome, ProviderOutcome::retryable_failure);
+    auto not_found = make_message(210);
+    not_found.recipient = "989000000404";
+    const auto not_found_result = provider->submit(context, {not_found});
+    EXPECT_EQ(not_found_result[0].outcome, ProviderOutcome::retryable_failure);
+    EXPECT_EQ(not_found_result[0].http_status, 404);
 }
 
 TEST_F(CandooContract, RedisFailureBeforeSubmissionIsRetryable) {
@@ -163,6 +178,41 @@ TEST_F(CandooContract, OversizedStatusCodeIsRejected) {
     ASSERT_EQ(provider->submit(context, {make_message(207, "MOCK_STATUS_OVERFLOW")})[0].outcome,
               ProviderOutcome::accepted);
     EXPECT_THROW(static_cast<void>(provider->status_by_customer(context, {207}, std::nullopt)),
+                 ServiceError);
+}
+
+TEST_F(CandooContract, StatusLookupByCustomerAndMessage) {
+    auto provider = adapter();
+    const auto context = OperationContext::create(std::chrono::seconds{5});
+    const auto submitted = provider->submit(context, {make_message(208)});
+    ASSERT_EQ(submitted.size(), 1);
+    const auto provider_message_id = require_provider_message_id(submitted[0]);
+    const auto customer = provider->status_by_customer(context, {208}, std::nullopt);
+    ASSERT_EQ(customer.size(), 1);
+    EXPECT_EQ(customer[0].customer_id, 208);
+    EXPECT_EQ(customer[0].provider_message_id, submitted[0].provider_message_id);
+    if (std::getenv("JAZEBEH_TEST_CANDOO_SANDBOX") == nullptr) {
+        EXPECT_EQ(customer[0].provider_observed_at, "2026-01-01T00:02:00");
+    }
+    const auto message = provider->status_by_message(context, {provider_message_id}, std::nullopt);
+    ASSERT_EQ(message.size(), 1);
+    EXPECT_EQ(message[0].provider_message_id, submitted[0].provider_message_id);
+    EXPECT_FALSE(message[0].raw_status.empty());
+}
+
+TEST_F(CandooContract, ArchivedStatusLookupUsesDocumentedPathsAndCalendarDates) {
+    auto provider = adapter();
+    const auto context = OperationContext::create(std::chrono::seconds{5});
+    const auto submitted = provider->submit(context, {make_message(209)});
+    ASSERT_EQ(submitted.size(), 1);
+    const auto provider_message_id = require_provider_message_id(submitted[0]);
+    const auto customer = provider->status_by_customer(context, {209}, "2026-01-01");
+    ASSERT_EQ(customer.size(), 1);
+    EXPECT_EQ(customer[0].customer_id, 209);
+    const auto message = provider->status_by_message(context, {provider_message_id}, "2026-01-01");
+    ASSERT_EQ(message.size(), 1);
+    EXPECT_EQ(message[0].provider_message_id, submitted[0].provider_message_id);
+    EXPECT_THROW(static_cast<void>(provider->status_by_customer(context, {209}, "2026-02-30")),
                  ServiceError);
 }
 
