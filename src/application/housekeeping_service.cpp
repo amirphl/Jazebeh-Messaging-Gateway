@@ -89,42 +89,51 @@ int HousekeepingService::refund_once(const OperationContext& context, const std:
     if (!lock_singleton(transaction, context, "refund-worker", owner)) {
         return -1;
     }
+    const std::string eligible =
+        "m.status IN ('failed', 'blacklisted', 'provider_rejected') "
+        "AND m.verification_state = 'verified' AND m.financial_state = 'reserved' "
+        "AND coalesce(m.terminal_status_at, m.last_status_at, m.accepted_at) <= "
+        "clock_timestamp() - (?::bigint * interval '1 hour') "
+        "AND (m.lease_expires_at IS NULL OR m.lease_expires_at < clock_timestamp())";
     const auto rows = transaction.execute(
         context,
-        "WITH tenant_choice AS (SELECT tenant_id FROM messaging.messages "
-        "WHERE status IN ('failed', 'blacklisted', 'provider_rejected') "
-        "AND verification_state = 'verified' AND financial_state = 'reserved' "
-        "AND accepted_at <= clock_timestamp() - (?::bigint * interval '1 hour') "
-        "ORDER BY tenant_id LIMIT 1), candidates AS (SELECT m.id, m.accepted_at "
-        "FROM messaging.messages m JOIN tenant_choice c ON c.tenant_id = m.tenant_id "
-        "WHERE m.status IN ('failed', 'blacklisted', 'provider_rejected') "
-        "AND m.verification_state = 'verified' AND m.financial_state = 'reserved' "
-        "AND m.accepted_at <= clock_timestamp() - (?::bigint * interval '1 hour') "
-        "ORDER BY m.accepted_at, m.id FOR UPDATE SKIP LOCKED LIMIT 100) "
-        "UPDATE messaging.messages m SET lease_owner = ?, "
-        "lease_expires_at = clock_timestamp() + interval '60 seconds' FROM candidates "
-        "WHERE m.id = candidates.id AND m.accepted_at = candidates.accepted_at "
-        "RETURNING m.id, m.tenant_id, m.reserved_toman, m.status",
+        "WITH tenant_choice AS (SELECT m.tenant_id FROM messaging.messages m WHERE " + eligible +
+            "ORDER BY m.tenant_id LIMIT 1), candidates AS (SELECT m.id, m.accepted_at "
+            "FROM messaging.messages m JOIN tenant_choice c ON c.tenant_id = m.tenant_id WHERE " +
+            eligible +
+            "ORDER BY m.accepted_at, m.id FOR UPDATE SKIP LOCKED LIMIT 100) "
+            "UPDATE messaging.messages m SET lease_owner = ?, "
+            "lease_expires_at = clock_timestamp() + interval '60 seconds' FROM candidates "
+            "WHERE m.id = candidates.id AND m.accepted_at = candidates.accepted_at "
+            "RETURNING m.id, m.tenant_id, m.reserved_toman",
         config_.refund_min_age_hours, config_.refund_min_age_hours, owner);
     transaction.commit(context);
     if (rows.empty()) {
         release_singleton(database_, context, "refund-worker", owner);
         return 0;
     }
+
+    auto update = database_.begin(context);
+    if (!lock_singleton(update, context, "refund-worker", owner)) {
+        return -1;
+    }
     int refunded = 0;
     for (const auto& row : rows) {
         const auto id = row["id"].as<std::string>();
         const auto tenant_id = row["tenant_id"].as<std::string>();
-        auto update = database_.begin(context);
-        if (!lock_singleton(update, context, "refund-worker", owner)) {
-            return -1;
-        }
-        const auto current = update.execute(
-            context,
-            "SELECT financial_state FROM messaging.messages WHERE id = ? AND lease_owner = ? "
-            "AND financial_state = 'reserved' FOR UPDATE",
-            id, owner);
+        const auto current =
+            update.execute(context,
+                           "SELECT status FROM messaging.messages WHERE id = ? AND lease_owner = ? "
+                           "AND status IN ('failed', 'blacklisted', 'provider_rejected') "
+                           "AND verification_state = 'verified' AND financial_state = 'reserved' "
+                           "AND coalesce(terminal_status_at, last_status_at, accepted_at) <= "
+                           "clock_timestamp() - (?::bigint * interval '1 hour') FOR UPDATE",
+                           id, owner, config_.refund_min_age_hours);
         if (current.empty()) {
+            update.execute(context,
+                           "UPDATE messaging.messages SET lease_owner = NULL, lease_expires_at = "
+                           "NULL WHERE id = ? AND lease_owner = ?",
+                           id, owner);
             continue;
         }
         const auto journal = finance_.post_message_operation(
@@ -139,12 +148,62 @@ int HousekeepingService::refund_once(const OperationContext& context, const std:
             "refunded_toman = reserved_toman, lease_owner = NULL, lease_expires_at = NULL "
             "WHERE id = ?",
             id);
-        insert_worker_event(update, context, "message.status.changed", id, tenant_id,
-                            row["status"].as<std::string>(), context.correlation_id());
-        update.commit(context);
         ++refunded;
     }
+    update.commit(context);
     return refunded;
+}
+
+int HousekeepingService::reconcile_once(const OperationContext& context, const std::string& owner) {
+    if (!acquire_singleton(database_, context, "refund-worker", owner)) {
+        return -1;
+    }
+    auto transaction = database_.begin(context);
+    if (!lock_singleton(transaction, context, "refund-worker", owner)) {
+        return -1;
+    }
+    const auto due = transaction.execute(
+        context,
+        "SELECT coalesce((SELECT value_text FROM integration.worker_metrics "
+        "WHERE role = 'refund-worker' AND metric = 'last_daily_reconciliation'), '') <> "
+        "to_char(clock_timestamp() AT TIME ZONE ?, 'YYYY-MM-DD') AS due",
+        config_.refund_timezone);
+    if (!due[0]["due"].as<bool>()) {
+        return 0;
+    }
+    const auto report = finance_.reconcile(context);
+    transaction.execute(context,
+                        "SELECT reporting.refresh_rollups(clock_timestamp() - interval '3 months', "
+                        "clock_timestamp() + interval '1 month')");
+    const auto run_date = transaction.execute(
+        context, "SELECT to_char(clock_timestamp() AT TIME ZONE ?, 'YYYY-MM-DD') AS run_date",
+        config_.refund_timezone);
+    transaction.execute(context,
+                        "INSERT INTO integration.worker_metrics(role, owner, metric, value_text) "
+                        "VALUES ('refund-worker', ?, 'last_daily_reconciliation', ?) "
+                        "ON CONFLICT (role, metric) DO UPDATE SET owner = EXCLUDED.owner, "
+                        "value_text = EXCLUDED.value_text, observed_at = clock_timestamp()",
+                        owner, run_date[0]["run_date"].as<std::string>());
+    transaction.execute(context,
+                        "INSERT INTO integration.worker_metrics(role, owner, metric, value_text) "
+                        "VALUES ('refund-worker', ?, 'daily_reconciliation_healthy', ?) "
+                        "ON CONFLICT (role, metric) DO UPDATE SET owner = EXCLUDED.owner, "
+                        "value_text = EXCLUDED.value_text, observed_at = clock_timestamp()",
+                        owner, report["healthy"].get<bool>() ? "true" : "false");
+    transaction.execute(context,
+                        "INSERT INTO integration.worker_metrics(role, owner, metric, value_text) "
+                        "VALUES ('refund-worker', ?, 'daily_reconciliation_discrepancies', ?) "
+                        "ON CONFLICT (role, metric) DO UPDATE SET owner = EXCLUDED.owner, "
+                        "value_text = EXCLUDED.value_text, observed_at = clock_timestamp()",
+                        owner, std::to_string(report["discrepancies"].size()));
+    transaction.execute(context,
+                        "INSERT INTO integration.worker_metrics(role, owner, metric, value_text) "
+                        "VALUES ('refund-worker', ?, 'last_rollup_refresh', ?) "
+                        "ON CONFLICT (role, metric) DO UPDATE SET owner = EXCLUDED.owner, "
+                        "value_text = EXCLUDED.value_text, observed_at = clock_timestamp()",
+                        owner, run_date[0]["run_date"].as<std::string>());
+    transaction.commit(context);
+    return 1;
 }
 
 int HousekeepingService::inbound_once(const OperationContext& context, const std::string& owner) {
@@ -154,9 +213,13 @@ int HousekeepingService::inbound_once(const OperationContext& context, const std
     }
     const auto cursor =
         database_.execute(context,
-                          "SELECT coalesce(max(last_provider_message_id), 0) AS last_id "
+                          "SELECT coalesce(max(last_provider_message_id), 0) AS last_id, "
+                          "integration.rfc3339(max(last_received_at)) AS last_received_at "
                           "FROM integration.inbound_cursors WHERE provider_id = 'candoo'");
     auto last_id = cursor[0]["last_id"].as<std::int64_t>();
+    auto last_received_at = cursor[0]["last_received_at"].isNull()
+                                ? std::string{}
+                                : cursor[0]["last_received_at"].as<std::string>();
     int stored = 0;
     for (int page = 0; page < 1000; ++page) {
         context.throw_if_cancelled();
@@ -183,22 +246,30 @@ int HousekeepingService::inbound_once(const OperationContext& context, const std
                 context,
                 "INSERT INTO messaging.inbound_messages(tenant_id, sender_id, provider_id, "
                 "provider_message_id, from_number, body, received_at) "
-                "VALUES (?, ?, 'candoo', ?, ?, ?, (?::timestamp AT TIME ZONE ?)) "
-                "ON CONFLICT (provider_id, provider_message_id) DO NOTHING RETURNING id",
+                "VALUES (?, ?, 'candoo', ?, ?, ?, integration.provider_timestamp(?, ?)) "
+                "ON CONFLICT (provider_id, provider_message_id) DO NOTHING "
+                "RETURNING id, integration.rfc3339(received_at) AS received_at",
                 assignment[0]["tenant_id"].as<std::string>(),
                 assignment[0]["sender_id"].as<std::string>(), item.provider_message_id,
                 item.from_number, item.body, item.received_at, provider_timezone_);
             if (!inserted.empty()) {
                 ++stored;
+                if (const auto received = inserted[0]["received_at"].as<std::string>();
+                    last_received_at.empty() || received > last_received_at) {
+                    last_received_at = received;
+                }
             }
         }
-        transaction.execute(context,
-                            "INSERT INTO integration.inbound_cursors(provider_id, "
-                            "last_provider_message_id) VALUES ('candoo', ?) "
-                            "ON CONFLICT (provider_id) DO UPDATE SET last_provider_message_id = "
-                            "GREATEST(integration.inbound_cursors.last_provider_message_id, "
-                            "EXCLUDED.last_provider_message_id), updated_at = clock_timestamp()",
-                            last_id);
+        transaction.execute(
+            context,
+            "INSERT INTO integration.inbound_cursors(provider_id, last_provider_message_id, "
+            "last_received_at) VALUES ('candoo', ?, NULLIF(?, '')::timestamptz) "
+            "ON CONFLICT (provider_id) DO UPDATE SET last_provider_message_id = "
+            "GREATEST(integration.inbound_cursors.last_provider_message_id, "
+            "EXCLUDED.last_provider_message_id), last_received_at = "
+            "GREATEST(integration.inbound_cursors.last_received_at, EXCLUDED.last_received_at), "
+            "updated_at = clock_timestamp()",
+            last_id, last_received_at);
         transaction.commit(context);
         if (page + 1 >= result.total_pages) {
             break;
