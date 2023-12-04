@@ -166,6 +166,13 @@ if(BUILD_TESTING)
                 ${CMAKE_CURRENT_SOURCE_DIR}/migrations
         )
         add_test(
+            NAME archive.reporting
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/archive_reporting.py
+                $<TARGET_FILE:jazebeh-gateway>
+                ${CMAKE_CURRENT_SOURCE_DIR}/config/app.development.toml
+                ${CMAKE_CURRENT_SOURCE_DIR}/migrations
+        )
+        add_test(
             NAME candoo.contract
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/contract/candoo_contract.py
                 $<TARGET_FILE:jazebeh-candoo-contract-test>
@@ -179,8 +186,8 @@ if(BUILD_TESTING)
                 ${CMAKE_CURRENT_SOURCE_DIR}/migrations
                 ${CMAKE_CURRENT_SOURCE_DIR}/deploy/mock-candoo/server.py
         )
-        set_tests_properties(database.workflows api.acceptance worker.lifecycle candoo.contract
-            PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
+        set_tests_properties(database.workflows api.acceptance archive.reporting worker.lifecycle
+            candoo.contract PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
     endif()
     add_test(
         NAME mock.candoo
