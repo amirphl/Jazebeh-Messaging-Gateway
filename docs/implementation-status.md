@@ -155,3 +155,54 @@ Fixed HTTP 401/403 handling so authentication failures are retryable instead of 
 | Build/static/runtime checks | Changed C++ formatting and LLVM 23 analysis passed; pinned Alpine/GCC 13.2.1 image built; all seven Compose roles passed health and trace smoke checks. |
 
 No migration or production limit was added. The production gate remains closed: real sending requires actual Candoo credentials and verified contractual messages/second and requests/second values. Sandbox execution and hosted CI remain external verification gates. Phase 9 prerequisites are active/archive status behavior, observation persistence, verification windows, settlement/refund corrections, and tenant-isolated inbound paging.
+
+## Phase 9 — Delivery status, inbound SMS and finance lifecycle — 2026-12-15
+
+Implemented active status lookup by Candoo `customerId` and `messageId`, with `messageId` preferred once known and `customerId` retained for ambiguous submissions. Corrected archived customer lookup to `/api/v3.0.1/get-status-archive-customer-id/YYYY-MM-DD`; provider-message archive lookup uses `/api/v3.0.1/get-status-archive/YYYY-MM-DD`. The former incorrect customer path returned 404 in an unauthenticated live route probe, while the corrected path resolved to the status handler. Authenticated sandbox verification with known archived IDs remains an external gate because no Candoo credentials or archived identifiers were supplied.
+
+Status polling now uses the provider-local submission date after 48 hours, persists local and provider observation timestamps plus raw status/code, rejects contradictory status/code mappings, keeps unknown and unresolved submissions reserved, and emits durable status events only for actual normalized-state changes. Terminal states remain pollable. A late correction after financial finalization appends its observation and moves the message to finance review without changing any existing journal.
+
+Settlement remains transactionally linked to its allocation and unique per message. Retry exhaustion now enters manual review with funds reserved instead of becoming a refundable failure. The refund worker uses 100-row, single-tenant claims with `FOR UPDATE SKIP LOCKED`, and posts each tenant batch's journals, wallet projection, allocation links, and message financial states in one transaction. Refund eligibility uses a stable first-terminal timestamp, so repeated observations cannot restart the configured 72-hour window. Daily wallet/ledger/message reconciliation runs under the refund singleton lease and records its date, health, and discrepancy count; its first run no longer depends on host monotonic-clock uptime. Reconciliation additionally checks missing wallets, financial amounts, and allocation-to-journal links.
+
+Inbound polling validates provider IDs and pagination, persists records/cursors atomically, maintains provider receive timestamps, and maps active service-number assignments to one tenant. The customer API supports tenant-scoped cursor pages, date range, service number and originator filters, validates timestamps/cursors, and reads only verified archive copies while excluding hot duplicates. No inbound webhook was added.
+
+Added migration `V010__phase9_lifecycle.sql`: provider timestamp parsing, terminal-status timestamp, expanded status-claim index, and tenant-grouped refund-claim index. The migration is expand-only and passed fresh/upgrade migration tests.
+
+| Verification | Result |
+|---|---|
+| `cmake --preset conan-release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -DBUILD_TESTING=ON -DJAZEBEH_ENABLE_DEPENDENCY_TESTS=ON` and `cmake --build --preset conan-release --parallel 4` | Native release build passed with warnings as errors. |
+| `ctest --preset conan-release --output-on-failure` | All 45 tests passed, including fresh/upgrade migrations, API acceptance, 10 direct Candoo contract cases, and the full worker lifecycle. |
+| Status replay and late correction | Replayed delivered/failed observations created no second settlement/refund; a delivered-to-failed correction preserved the original settlement and produced finance review with no refund/release. |
+| Reservation safety | `NOT FOUND`/unresolved submissions stayed reserved; retry exhaustion entered manual review; unexpected HTTP 404 remained retryable; only definitive pre-acceptance rejection released immediately. |
+| Refund batching and age | Verified one refund after replay, one durable failed-status event, and an unchanged first-terminal timestamp after later polls. |
+| Inbound isolation and filters | Two inbound records persisted with provider IDs; the owning tenant completed two cursor pages and filtered by service/originator; another tenant received an empty page. Malformed filters returned 400. |
+| Daily reconciliation | Scheduled metrics recorded a healthy run with zero discrepancies; the final independent reconciliation was also healthy. |
+| `./scripts/check-format.sh` | Passed. |
+| Changed Phase 9 C++ translation units with clang-tidy | Passed after explicit provider-ID checks. The repository-wide run still reports pre-existing warnings in `filesystem_archive.cpp`, `context.cpp`, `main.cpp`, and the existing timezone code in `worker_service.cpp`. |
+| `python scripts/check-openapi.py validate openapi/openapi-v1.yaml` and `python tests/contract/openapi_workflow.py` | Valid OpenAPI document; compatibility detector and exact-spec Swagger publication passed. |
+
+No throughput benchmark was run. Phase 10 prerequisites are measured keyset/report query plans, hot/archive response parity, verified archive export before pruning, and retention approval. Authenticated Candoo archived-status behavior and hosted CI remain external verification gates.
+
+## Phase 10 — Reporting and archive — 2026-12-15
+
+Reporting now uses keyset pagination over tenant/date/UUID, all approved filters, daily/weekly/monthly/custom-range summaries, and immutable settlement/refund journals for charge/refund amounts. Fixed optional `client_reference` and `body` serialization so values are JSON strings with the same hot/archive schema. Bodies remain null unless `include_body=true`. Only fully verified archive catalog entries are readable; current hot rows remain visible throughout export and verification. The daily worker refreshes daily/monthly rollups from ledger-linked amounts, and `reporting-refresh` remains available as an audited admin operation.
+
+The initial archive target is one checksummed JSONL file per monthly partition on the configured off-server filesystem mount, with PostgreSQL archive tables used for transparent customer reads. Export runs in a repeatable-read snapshot with 1,000-row keyset batches and per-table source counts. A partition lease serializes jobs. Interrupted exports retain the previous completed file and all hot data. Verification deletes only unverified partial loads, commits bounded batches, checks the file header/trailer and per-table counts, and exposes rows only after representative message/summary queries pass. Repeating verification or export is idempotent and does not delete an existing verified copy.
+
+Pruning requires the retention window and explicit approval, rechecks the JSONL checksum, loaded counts, representative queries, and current hot counts, then drops provider partitions before the referenced message partition in one transaction. Inbound rows are removed in that transaction; ledger journals, allocations, message registry, audit records, rollups, and the JSONL copy remain. Renamed archive storage returns an API error rather than an empty report.
+
+Added migration `V011__reporting_archive_lifecycle.sql`: archive job leases, per-table counts and representative-query metadata, retained provider details/timestamps, report/export indexes, and ledger-linked rollup functions. Fresh and upgrade migrations passed.
+
+| Verification | Result |
+|---|---|
+| Native release build with `CMAKE_COMPILE_WARNING_AS_ERROR=ON` | Passed. |
+| `ctest --preset conan-release --output-on-failure` | All 46 tests passed, including the full Phase 9 worker lifecycle and the new Phase 10 archive suite. The provider-limit test now waits for prior workers' rolling window to expire before checking independent-client atomicity. |
+| `archive.reporting` against real PostgreSQL, filesystem storage, API authentication, and financial journals | Passed 1,007-row export/load, an injected failure after the first committed batch, idempotent recovery/replay, checksum rejection at verification and pruning, dry-run/approval checks, and safe pruning. |
+| Hot/archive API parity | Identical keyset pages and day/week/month/total responses before export, after verification, and after pruning; current-month hot data remained immediately available. |
+| Financial and retention checks | Settlement/refund amounts came from journals; daily rollups retained 25 Toman charged/refunded values; ledger, registry, and audit records survived pruning. |
+| Failure visibility | Corrupt loads remained invisible, hot data survived every failure, the archive file survived pruning, and renaming the archive table produced HTTP 503 rather than misleading empty reports. |
+| Measured `EXPLAIN (ANALYZE, BUFFERS)` plans | Tenant keyset used index-only scans on every monthly child (three rows, 0.054 ms Append execution). Fully filtered reporting used the new provider/type/sender/status/client-reference index on every child (one row, 0.054 ms Append execution). The small fixture is a plan-shape check, not a capacity benchmark. |
+| Changed Phase 10 C++ translation units with clang-tidy and `./scripts/check-format.sh` | Passed. |
+| OpenAPI validation/workflow | Valid contract; compatibility detection and exact-spec Swagger publication passed. |
+
+No production-scale benchmark was run. Phase 11 prerequisites are operational scheduling/runbooks, remote archive-mount backup and restore drills, deployment-time migration compatibility checks, and capacity testing on production-shaped partitions.
