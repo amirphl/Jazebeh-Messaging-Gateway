@@ -175,6 +175,7 @@ def main():
         sql("DELETE FROM archive.messages WHERE partition_name = 'report-test'")
         sql("DELETE FROM archive.catalog WHERE partition_name = 'report-test'")
         request(port, "GET", "/v1/inbound-messages", key=api_key)
+        request(port, "GET", "/v1/inbound-messages?from=not-a-time", key=api_key, expected=400)
         request(port, "GET", "/v1/reports/summary?from=2020-01-01T00%3A00%3A00Z&to=2030-01-01T00%3A00%3A00Z&granularity=total", key=api_key, expected=400)
         balance = request(port, "GET", "/v1/account/balance", key=api_key)[1]
         assert balance["available_amount_toman"] == 75 and balance["reserved_amount_toman"] == 25
