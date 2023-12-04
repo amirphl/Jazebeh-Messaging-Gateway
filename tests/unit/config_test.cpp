@@ -87,6 +87,16 @@ TEST(ConfigTest, RejectsInvalidPoolsUrlsAndProviderLimits) {
     EXPECT_THROW(load(development_config(), {{"JAZEBEH__CANDOO__MAX_BATCH_SIZE", "101"}}), Error);
     EXPECT_THROW(load(development_config(), {{"JAZEBEH__CANDOO__VERIFICATION_MINUTES", "14"}}),
                  Error);
+    EXPECT_THROW(load(development_config(), {{"JAZEBEH__CANDOO__VERIFICATION_MINUTES", "121"}}),
+                 Error);
+    EXPECT_NO_THROW(
+        load(development_config(), {{"JAZEBEH__CANDOO__VERIFICATION_MINUTES", "120"},
+                                    {"JAZEBEH__CANDOO__FIRST_STATUS_POLL_MINUTES", "120"}}));
+    EXPECT_THROW(load(development_config(), {{"JAZEBEH__FINANCE__REFUND_SCHEDULE", "61 3 * * *"}}),
+                 Error);
+    EXPECT_THROW(load(development_config(), {{"JAZEBEH__FINANCE__REFUND_SCHEDULE", "0 3 1 * *"}}),
+                 Error);
+    EXPECT_THROW(load(development_config(), {{"JAZEBEH__FINANCE__REFUND_TIMEZONE", ""}}), Error);
 }
 
 TEST(ConfigTest, RejectsUnknownTomlSectionsAndKeys) {
