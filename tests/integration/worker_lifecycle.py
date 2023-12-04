@@ -82,8 +82,12 @@ def main():
         admin_json("wallet-top-up", {"tenant_id": tenant, "amount_toman": 10000,
                                       "external_reference": "worker-initial", "confirm": True})
         key = admin_json("api-key-create", {"tenant_id": tenant, "name": "worker-key",
-                                             "scopes": ["messages:send", "messages:read", "account:read"],
+                                             "scopes": ["messages:send", "messages:read", "account:read", "inbound:read"],
                                              "requests_per_second": 1000, "burst": 1000})["api_key"]
+        other_tenant = admin_json("tenant-create", {"name": "Other inbound tenant"})["tenant_id"]
+        other_key = admin_json("api-key-create", {"tenant_id": other_tenant, "name": "other-inbound",
+                                                   "scopes": ["inbound:read"],
+                                                   "requests_per_second": 1000, "burst": 1000})["api_key"]
 
         mock_environment = os.environ.copy()
         mock_environment.update({"HOST": "127.0.0.1", "PORT": str(mock_port)})
@@ -136,6 +140,12 @@ def main():
         time.sleep(2)
         assert sql("SELECT count(*) FROM integration.process_leases WHERE role = 'refund-worker'") == "1"
         assert sql("SELECT count(DISTINCT owner) FROM integration.process_leases WHERE role = 'refund-worker'") == "1"
+        reconciliation_deadline = time.time() + 10
+        while time.time() < reconciliation_deadline:
+            if sql("SELECT value_text FROM integration.worker_metrics WHERE role = 'refund-worker' AND metric = 'last_daily_reconciliation'") != "":
+                break
+            time.sleep(0.2)
+        assert sql("SELECT value_text FROM integration.worker_metrics WHERE role = 'refund-worker' AND metric = 'last_daily_reconciliation'") != ""
 
         def send(client_id, body):
             document = {"client_message_id": client_id, "sender_id": sender["sender_id"],
@@ -233,6 +243,19 @@ def main():
         time.sleep(3)
         assert sql(f"SELECT count(*) FROM finance.journals WHERE message_id = '{delivered}' AND operation = 'settlement'") == "1"
         assert sql(f"SELECT count(*) FROM provider.status_observations WHERE message_id = '{delivered}'") >= "2"
+        assert sql(f"SELECT count(*) FROM provider.status_observations WHERE message_id = '{delivered}' AND source = 'message_id' AND provider_observed_at IS NOT NULL") >= "2"
+
+        delivered_customer = sql(f"SELECT provider_customer_id FROM messaging.messages WHERE id = '{delivered}'")
+        original_journal = sql(f"SELECT id || '/' || available_delta_toman || '/' || reserved_delta_toman || '/' || created_at FROM finance.journals WHERE message_id = '{delivered}' AND operation = 'settlement'")
+        request(mock_port, "POST", "/__control/status",
+                {"customerId": int(delivered_customer), "statusCode": 3}, key="diagnostic")
+        force_status(delivered)
+        wait_for(delivered, "status", "manual_review")
+        assert sql(f"SELECT financial_state || '/' || verification_state || '/' || finance_review FROM messaging.messages WHERE id = '{delivered}'") == "review/manual_review/true"
+        assert sql(f"SELECT raw_status || '/' || raw_code || '/' || normalized_status FROM provider.status_observations WHERE message_id = '{delivered}' ORDER BY observed_at DESC LIMIT 1") == "FAILED/3/failed"
+        assert sql(f"SELECT id || '/' || available_delta_toman || '/' || reserved_delta_toman || '/' || created_at FROM finance.journals WHERE message_id = '{delivered}' AND operation = 'settlement'") == original_journal
+        assert sql(f"SELECT count(*) FROM finance.journals WHERE message_id = '{delivered}' AND operation = 'settlement'") == "1"
+        assert sql(f"SELECT count(*) FROM finance.journals WHERE message_id = '{delivered}' AND operation IN ('refund', 'release')") == "0"
 
         failed = send("failed", "MOCK_FAILED")
         wait_for(failed, "status", "provider_accepted")
@@ -244,6 +267,13 @@ def main():
         force_status(failed)
         wait_for(failed, "financial_state", "refunded", timeout=75)
         assert sql(f"SELECT count(*) FROM finance.journals WHERE message_id = '{failed}' AND operation = 'refund'") == "1"
+        terminal_status_at = sql(f"SELECT terminal_status_at FROM messaging.messages WHERE id = '{failed}'")
+        assert terminal_status_at
+        force_status(failed)
+        time.sleep(3)
+        assert sql(f"SELECT terminal_status_at FROM messaging.messages WHERE id = '{failed}'") == terminal_status_at
+        assert sql(f"SELECT count(*) FROM finance.journals WHERE message_id = '{failed}' AND operation = 'refund'") == "1"
+        assert sql(f"SELECT count(*) FROM integration.outbox WHERE aggregate_id = '{failed}' AND event_type = 'message.status.changed' AND payload->>'status' = 'failed'") == "1"
 
         rejected = send("rejected", "MOCK_REJECT")
         wait_for(rejected, "financial_state", "released")
@@ -305,6 +335,22 @@ def main():
             time.sleep(0.2)
         assert sql("SELECT count(*) FROM messaging.inbound_messages") == "2"
         assert sql(f"SELECT count(*) FROM messaging.inbound_messages WHERE tenant_id <> '{tenant}'") == "0"
+        first_inbound = request(api_port, "GET", "/v1/inbound-messages?limit=1", key=key)[1]
+        assert len(first_inbound["items"]) == 1 and first_inbound["next_cursor"]
+        second_inbound = request(api_port, "GET", "/v1/inbound-messages?limit=1&cursor=" + first_inbound["next_cursor"], key=key)[1]
+        assert len(second_inbound["items"]) == 1
+        assert first_inbound["items"][0]["inbound_message_id"] != second_inbound["items"][0]["inbound_message_id"]
+        filtered_inbound = request(api_port, "GET", "/v1/inbound-messages?from_number=989121234567&sender_id=" + sender["sender_id"], key=key)[1]
+        assert len(filtered_inbound["items"]) == 1
+        assert request(api_port, "GET", "/v1/inbound-messages", key=other_key)[1]["items"] == []
+        request(api_port, "GET", "/v1/inbound-messages?cursor=invalid", key=key, expected=400)
+        request(api_port, "GET", "/v1/inbound-messages?from=not-a-time", key=key, expected=400)
+        request(api_port, "GET", "/v1/inbound-messages?from=2026-02-01T00%3A00%3A00Z&to=2026-01-01T00%3A00%3A00Z", key=key, expected=400)
+        drain_deadline = time.time() + 20
+        while time.time() < drain_deadline:
+            if sql("SELECT value_text FROM integration.worker_metrics WHERE role = 'outbox-relay' AND metric = 'unpublished'") == "0":
+                break
+            time.sleep(0.2)
         assert sql("SELECT value_text FROM integration.worker_metrics WHERE role = 'outbox-relay' AND metric = 'unpublished'") == "0"
         assert sql("SELECT value_text FROM integration.worker_metrics WHERE role = 'outbox-relay' AND metric = 'oldest_unpublished_age_seconds'") != ""
         assert sql("SELECT value_text FROM integration.worker_metrics WHERE role = 'recovery' AND metric = 'queued'") != ""
@@ -313,7 +359,10 @@ def main():
         assert balance["balance"] == "1000000"
         reconciliation = admin_json("finance-reconcile", {})
         assert reconciliation["healthy"] is True, reconciliation
-        print("Kafka outbox/inbox, submission, status, settlement, refund, ambiguity, deduplication, inbound, and balance passed")
+        assert sql("SELECT value_text FROM integration.worker_metrics WHERE role = 'refund-worker' AND metric = 'last_daily_reconciliation'") != ""
+        assert sql("SELECT value_text FROM integration.worker_metrics WHERE role = 'refund-worker' AND metric = 'daily_reconciliation_healthy'") == "true"
+        assert sql("SELECT value_text FROM integration.worker_metrics WHERE role = 'refund-worker' AND metric = 'daily_reconciliation_discrepancies'") == "0"
+        print("Kafka outbox/inbox, status observations, correction review, exactly-once finance, daily reconciliation, and isolated inbound paging passed")
     finally:
         for role, process in processes:
             if process.poll() is None:
