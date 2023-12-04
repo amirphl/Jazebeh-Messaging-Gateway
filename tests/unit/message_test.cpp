@@ -44,6 +44,9 @@ TEST(MessageTest, MapsProviderStatusesWithoutConfusingAcceptanceAndDelivery) {
     EXPECT_EQ(normalize_provider_status("DELIVERED", 1), "delivered");
     EXPECT_EQ(normalize_provider_status("PENDING", 2), "delivery_pending");
     EXPECT_EQ(normalize_provider_status("REJECTED", 7), "provider_rejected");
+    EXPECT_EQ(normalize_provider_status("NOT FOUND", -1), "delivery_pending");
+    EXPECT_EQ(normalize_provider_status("ENQUEUED", 0), "delivery_pending");
+    EXPECT_FALSE(normalize_provider_status("DELIVERED", 3).has_value());
     EXPECT_FALSE(normalize_provider_status("UNRECOGNIZED", 99).has_value());
     EXPECT_TRUE(refundable_terminal_status("blacklisted"));
     EXPECT_FALSE(refundable_terminal_status("delivery_pending"));
