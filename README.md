@@ -2,7 +2,7 @@
 
 Jazebeh is a C++23 multi-tenant messaging gateway. The approved v1 architecture uses a modular monolith with separately runnable API and worker roles, PostgreSQL as the source of truth, Kafka for durable work notifications, and Redis for distributed rate limiting and short-lived caching.
 
-**Current status:** Phases 1–8 have local implementation and verification records. The gateway includes runtime/health foundations, migrations, tenant identity and admin operations, financial core, scoped customer APIs, distributed rate limiting, durable acceptance, and worker/provider lifecycle code. Hosted CI review and production launch gates remain separate.
+**Current status:** Phases 1–10 have local implementation records. The gateway includes runtime/health foundations, migrations, tenant identity and admin operations, financial core, scoped customer APIs, distributed rate limiting, durable acceptance, provider submission, delivery-status reconciliation, settlement/refunds, tenant-isolated inbound SMS, hot/archived reporting, and verified archive pruning. Hosted CI review, authenticated Candoo sandbox verification, and production launch gates remain separate.
 
 ## Documents
 
@@ -228,7 +228,9 @@ Message creation requires `Idempotency-Key`; authentication uses `X-API-Key`. Pr
 
 ## Candoo provider contract
 
-The deterministic mock contract suite runs with dependency integration tests. To execute the valid-send sandbox check explicitly, provide verified contractual limits and a test recipient; the API key is read from a file and is never a command-line argument:
+The deterministic mock contract suite runs with dependency integration tests and covers active and archived status lookups by both correlation ID types. Archived customer IDs use `/api/v3.0.1/get-status-archive-customer-id/YYYY-MM-DD`; archived provider message IDs use `/api/v3.0.1/get-status-archive/YYYY-MM-DD`. Dates are the provider-local submission dates after the 48-hour active window.
+
+To execute the valid-send and active-status sandbox checks explicitly, provide verified contractual limits and a test recipient; the API key is read from a file and is never a command-line argument:
 
 ```bash
 python3 tests/contract/candoo_contract.py build/Release/jazebeh-candoo-contract-test \
@@ -238,7 +240,30 @@ python3 tests/contract/candoo_contract.py build/Release/jazebeh-candoo-contract-
   --requests-per-second VERIFIED_RPS
 ```
 
-The sandbox command performs real provider requests. Development configuration keeps Candoo disabled until its secret and contractual messages/second limit are configured.
+The sandbox command performs real provider requests. Development configuration keeps Candoo disabled until its secret and contractual messages/second limit are configured. Authenticated archive verification additionally requires known IDs from a message older than 48 hours; route probes and mock responses do not replace that sandbox check.
+
+`candoo.verification_minutes` controls the 15–120 minute delivery verification window and defaults to 60. `candoo.status_poll_interval_seconds` independently controls active and terminal-status polling; terminal polling detects late corrections, which append observations and move the message to finance review without mutating ledger history. Unresolved and contradictory statuses retain their reservation.
+
+The refund worker applies `finance.refund_schedule` in `finance.refund_timezone`. `finance.refund_min_age_hours` defaults to 72 and is measured from the first verified terminal observation, falling back to the previous status timestamp or acceptance time for older records. Later observations do not restart the eligibility window. Claims contain at most 100 messages from one tenant, and each batch commits its journals, wallet projection, allocation links, and message financial states together. The same worker performs and records a daily wallet/ledger/message reconciliation. `GET /v1/inbound-messages` supports `from`, `to`, `sender_id`, `from_number`, `limit`, and cursor paging for the authenticated tenant only.
+
+## Reporting and archive
+
+`GET /v1/reports/messages` uses keyset pages and supports date range, provider, message type, sender, normalized status, client reference/campaign ID, and explicit `include_body=true`. Bodies are null by default. `GET /v1/reports/summary` supports `day`, `week`, `month`, and `total` custom-range aggregation. Charge and refund amounts come from immutable settlement/refund journals. Hot and verified archived rows use the same response schema, and current-month hot rows are visible without waiting for rollup refreshes. Daily/monthly rollups are refreshed by the daily worker and by the `reporting-refresh` admin command.
+
+The initial archive target is a JSONL file per monthly partition under `retention.archive_root`, which must be an off-server mount in production. Export uses a consistent read snapshot and 1,000-row keyset batches. Verification loads invisible batches, compares per-table counts, and runs representative message and summary queries before marking the catalog `archived`; only `archived` and `pruned` entries are exposed by report queries. Each job is lease-fenced and safe to rerun after interruption. Filesystem checksums are checked during export, verification, and pruning.
+
+Run archive jobs through the admin role with an input file containing `{"partition_name":"messages_YYYY_MM"}`:
+
+```bash
+./build/Release/jazebeh-gateway --role admin --command archive-export \
+  --config config/app.development.toml --operator NAME --reason TEXT --input INPUT.json
+./build/Release/jazebeh-gateway --role admin --command archive-verify \
+  --config config/app.development.toml --operator NAME --reason TEXT --input INPUT.json
+./build/Release/jazebeh-gateway --role admin --command archive-list \
+  --config config/app.development.toml --operator NAME --reason TEXT --input INPUT.json
+```
+
+Use `{"partition_name":"messages_YYYY_MM","dry_run":true}` with `archive-prune` to inspect eligibility. Actual pruning requires `"approve":true`, verified archive data, and the configured retention window. Pruning rechecks the archive file, loaded counts, representative queries, and hot counts before dropping provider partitions first and message partitions second in one transaction. Ledger journals, message registry entries, audit records, and the JSONL archive are retained. Archive read failures surface as service errors.
 
 ## Configuration
 
