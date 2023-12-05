@@ -44,30 +44,44 @@ CircuitBreaker::CircuitBreaker(const int failure_threshold,
 
 bool CircuitBreaker::allow_request() {
     const std::lock_guard lock{mutex_};
-    if (!open_) {
+    if (state_ == CircuitState::closed) {
         return true;
     }
-    return std::chrono::steady_clock::now() - opened_at_ >= open_duration_;
+    if (state_ == CircuitState::half_open ||
+        std::chrono::steady_clock::now() - opened_at_ < open_duration_) {
+        return false;
+    }
+    state_ = CircuitState::half_open;
+    return true;
 }
 
 void CircuitBreaker::record_success() {
     const std::lock_guard lock{mutex_};
     failures_ = 0;
-    open_ = false;
+    state_ = CircuitState::closed;
 }
 
 void CircuitBreaker::record_failure() {
     const std::lock_guard lock{mutex_};
-    ++failures_;
+    if (state_ == CircuitState::half_open) {
+        failures_ = failure_threshold_;
+    } else if (failures_ < failure_threshold_) {
+        ++failures_;
+    }
     if (failures_ >= failure_threshold_) {
-        open_ = true;
+        state_ = CircuitState::open;
         opened_at_ = std::chrono::steady_clock::now();
     }
 }
 
 bool CircuitBreaker::open() const {
     const std::lock_guard lock{mutex_};
-    return open_;
+    return state_ != CircuitState::closed;
+}
+
+CircuitState CircuitBreaker::state() const {
+    const std::lock_guard lock{mutex_};
+    return state_;
 }
 
 }  // namespace jazebeh
