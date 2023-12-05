@@ -21,6 +21,12 @@ class RetryPolicy {
     Jitter jitter_;
 };
 
+enum class CircuitState {
+    closed,
+    open,
+    half_open,
+};
+
 class CircuitBreaker {
    public:
     CircuitBreaker(int failure_threshold, std::chrono::milliseconds open_duration);
@@ -29,13 +35,14 @@ class CircuitBreaker {
     void record_success();
     void record_failure();
     [[nodiscard]] bool open() const;
+    [[nodiscard]] CircuitState state() const;
 
    private:
     int failure_threshold_;
     std::chrono::milliseconds open_duration_;
     mutable std::mutex mutex_;
     int failures_{0};
-    bool open_{false};
+    CircuitState state_{CircuitState::closed};
     std::chrono::steady_clock::time_point opened_at_;
 };
 
