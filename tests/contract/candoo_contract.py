@@ -20,6 +20,11 @@ def main():
     parser.add_argument("--recipient")
     parser.add_argument("--messages-per-second", type=int)
     parser.add_argument("--requests-per-second", type=int, default=0)
+    parser.add_argument("--archive-date", help="Provider-local YYYY-MM-DD for an existing archived message")
+    parser.add_argument("--archive-customer-id", type=int)
+    parser.add_argument("--archive-message-id", type=int)
+    parser.add_argument("--verify-batch-100", action="store_true",
+                        help="Send a real 100-message sandbox batch; may incur provider charges")
     args = parser.parse_args()
     environment = os.environ.copy()
     server = None
@@ -29,6 +34,8 @@ def main():
                     args.messages_per_second)
         if not all(required) or args.messages_per_second <= 0 or args.requests_per_second < 0:
             parser.error("sandbox requires base URL, key file, sender, recipient, and verified positive limits")
+        if args.verify_batch_100 and args.messages_per_second < 100:
+            parser.error("a real 100-message batch requires a verified messages-per-second limit of at least 100")
         environment.update({
             "JAZEBEH_TEST_CANDOO_BASE_URL": args.base_url,
             "JAZEBEH_TEST_CANDOO_API_KEY": Path(args.api_key_file).read_text().strip(),
@@ -38,8 +45,23 @@ def main():
             "JAZEBEH_TEST_CANDOO_RPS": str(args.requests_per_second),
             "JAZEBEH_TEST_CANDOO_SANDBOX": "true",
         })
+        archive_values = (args.archive_date, args.archive_customer_id, args.archive_message_id)
+        if any(value is not None for value in archive_values) and not all(
+                value is not None for value in archive_values):
+            parser.error("archive verification requires archive date, customer ID, and message ID together")
+        if all(value is not None for value in archive_values):
+            environment.update({
+                "JAZEBEH_TEST_CANDOO_ARCHIVE_DATE": args.archive_date,
+                "JAZEBEH_TEST_CANDOO_ARCHIVE_CUSTOMER_ID": str(args.archive_customer_id),
+                "JAZEBEH_TEST_CANDOO_ARCHIVE_MESSAGE_ID": str(args.archive_message_id),
+            })
         test_filter = ("CandooContract.ValidResponseIsCorrelatedByCustomerIdWhenReversed:"
-                       "CandooContract.StatusLookupByCustomerAndMessage")
+                       "CandooContract.StatusLookupByCustomerAndMessage:"
+                       "CandooContract.RejectsUnauthorizedCredentials")
+        if args.verify_batch_100:
+            test_filter += ":CandooContract.AcceptsOneHundredItemsWithoutTreatingAcceptedAsDelivered"
+        if all(value is not None for value in archive_values):
+            test_filter += ":CandooContract.ArchivedStatusLookupUsesDocumentedPathsAndCalendarDates"
     else:
         sys.path.insert(0, str(Path(args.mock_script).parent))
         from server import make_server
