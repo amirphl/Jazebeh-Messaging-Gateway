@@ -98,6 +98,19 @@ TEST(DatabasePool, ProviderLimitsAreAtomicAcrossIndependentClients) {
     right = std::async(std::launch::async, consume_request, std::ref(request_second));
     ready.arrive_and_wait();
     EXPECT_NE(left.get(), right.get());
+
+    auto context = OperationContext::create(10s);
+    EXPECT_FALSE(request_first.consume_provider(context, 40).allowed);
+    RedisRateLimiter messages_only{redis, config::RateLimit{}, provider};
+    EXPECT_TRUE(messages_only.consume_provider(context, 40).allowed);
+
+    std::this_thread::sleep_for(2100ms);
+    requests.max_requests_per_second = 2;
+    RedisRateLimiter combined{redis, config::RateLimit{}, requests};
+    ASSERT_TRUE(combined.consume_provider(context, 100).allowed);
+    EXPECT_FALSE(combined.consume_provider(context, 1).allowed);
+    EXPECT_TRUE(combined.consume_provider_request(context).allowed);
+    EXPECT_FALSE(combined.consume_provider_request(context).allowed);
 }
 
 TEST(DatabasePool, ProviderLimitCoversTheEntireRollingSecond) {
