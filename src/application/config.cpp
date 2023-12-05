@@ -566,6 +566,7 @@ void validate(const Config& config) {
             "candoo.max_batch_size must be between 1 and 100");
     require(config.candoo.status_batch_size >= 1 && config.candoo.status_batch_size <= 100,
             "candoo.status_batch_size must be between 1 and 100");
+    validate_positive(config.candoo.batch_flush_ms, "candoo.batch_flush_ms");
     require(config.candoo.verification_minutes >= 15 && config.candoo.verification_minutes <= 120,
             "candoo.verification_minutes must be between 15 and 120");
     validate_positive(config.candoo.status_poll_interval_seconds,
