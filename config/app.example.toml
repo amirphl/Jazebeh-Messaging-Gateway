@@ -82,6 +82,7 @@ max_requests_per_second = 0
 max_in_flight_requests = 16
 max_batch_size = 100
 status_batch_size = 100
+# Positive milliseconds between bounded submission batch flushes.
 batch_flush_ms = 5
 first_status_poll_minutes = 15
 # Applies independently to active verification and late-correction polling of terminal states.
