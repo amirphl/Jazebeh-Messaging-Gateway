@@ -152,6 +152,19 @@ class CandooHandler(BaseHTTPRequestHandler):
             results[-1]["messageId"] = 0
         results.reverse()
         bodies = {str(message.get("body", "")) for message in messages}
+        if "MOCK_EXTRA" in bodies:
+            results.append({"messageId": 9223372036854770000, "customerId": 9223372036854770001,
+                            "status": "ACCEPTED", "statusCode": 200})
+        if "MOCK_WRONG_ID" in bodies:
+            results[-1]["customerId"] = 9223372036854770001
+        if "MOCK_DUPLICATE_CUSTOMER" in bodies:
+            results.append(dict(results[0]))
+        if "MOCK_DUPLICATE_PROVIDER_ID" in bodies:
+            for item in results:
+                item["messageId"] = results[0]["messageId"]
+        if "MOCK_HTTP_201" in bodies:
+            self.send_json(201, results)
+            return
         if "MOCK_UNPARSEABLE" in bodies:
             self.send_response(200)
             self.send_header("Content-Length", "1")
