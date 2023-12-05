@@ -1,13 +1,16 @@
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstdlib>
 #include <future>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "adapters/candoo_adapter.hpp"
 #include "application/service_error.hpp"
+#include "domain/message.hpp"
 
 namespace jazebeh {
 namespace {
@@ -145,8 +148,56 @@ TEST_F(CandooContract, DistinguishesRejectionHttpErrorsAndRetryableLimits) {
     auto not_found = make_message(210);
     not_found.recipient = "989000000404";
     const auto not_found_result = provider->submit(context, {not_found});
-    EXPECT_EQ(not_found_result[0].outcome, ProviderOutcome::retryable_failure);
+    EXPECT_EQ(not_found_result[0].outcome, ProviderOutcome::ambiguous);
     EXPECT_EQ(not_found_result[0].http_status, 404);
+}
+
+TEST_F(CandooContract, RejectsUnauthorizedCredentials) {
+    auto invalid = *config;
+    invalid.api_key = config::Secret{"invalid-contract-credential"};
+    limiter = std::make_unique<RedisRateLimiter>(*redis, config::RateLimit{}, invalid);
+    CandooAdapter provider{invalid, *limiter};
+    const auto context = OperationContext::create(std::chrono::seconds{5});
+    auto message = make_message(211);
+    message.recipient = "989000000401";
+    const auto result = provider.submit(context, {message});
+    ASSERT_EQ(result.size(), 1);
+    EXPECT_EQ(result[0].outcome, ProviderOutcome::retryable_failure);
+    EXPECT_EQ(result[0].http_status, 401);
+}
+
+TEST_F(CandooContract, RejectsDuplicateCustomerCorrelationBeforeTransmission) {
+    auto provider = adapter();
+    const auto context = OperationContext::create(std::chrono::seconds{5});
+    auto first = make_message(212);
+    auto second = make_message(212);
+    second.message_id = "message-212-duplicate";
+    EXPECT_THROW(static_cast<void>(provider->submit(context, {first, second})), ServiceError);
+    first = make_message(213);
+    first.provider_retry_count = 11;
+    EXPECT_THROW(static_cast<void>(provider->submit(context, {first})), ServiceError);
+}
+
+TEST_F(CandooContract, ConnectionFailureAndExpiredDeadlineBeforeTransmissionAreRetryable) {
+    auto unavailable = *config;
+    unavailable.base_url = "http://127.0.0.1:1";
+    unavailable.connect_timeout_ms = 50;
+    unavailable.request_timeout_ms = 100;
+    limiter = std::make_unique<RedisRateLimiter>(*redis, config::RateLimit{}, unavailable);
+    CandooAdapter provider{unavailable, *limiter};
+    const auto context = OperationContext::create(std::chrono::seconds{5});
+    const auto result = provider.submit(context, {make_message(214)});
+    ASSERT_EQ(result.size(), 1);
+    EXPECT_EQ(result[0].outcome, ProviderOutcome::retryable_failure);
+    EXPECT_EQ(result[0].provider_code, "provider_not_transmitted");
+
+    auto working = adapter();
+    const auto expired = OperationContext::create(std::chrono::milliseconds{1});
+    std::this_thread::sleep_for(std::chrono::milliseconds{2});
+    const auto deadline_result = working->submit(expired, {make_message(215)});
+    ASSERT_EQ(deadline_result.size(), 1);
+    EXPECT_EQ(deadline_result[0].outcome, ProviderOutcome::retryable_failure);
+    EXPECT_EQ(deadline_result[0].provider_code, "deadline_exceeded");
 }
 
 TEST_F(CandooContract, RedisFailureBeforeSubmissionIsRetryable) {
@@ -203,23 +254,65 @@ TEST_F(CandooContract, StatusLookupByCustomerAndMessage) {
 TEST_F(CandooContract, ArchivedStatusLookupUsesDocumentedPathsAndCalendarDates) {
     auto provider = adapter();
     const auto context = OperationContext::create(std::chrono::seconds{5});
-    const auto submitted = provider->submit(context, {make_message(209)});
-    ASSERT_EQ(submitted.size(), 1);
-    const auto provider_message_id = require_provider_message_id(submitted[0]);
-    const auto customer = provider->status_by_customer(context, {209}, "2026-01-01");
+    const auto* const sandbox_date = std::getenv("JAZEBEH_TEST_CANDOO_ARCHIVE_DATE");
+    const auto* const sandbox_customer = std::getenv("JAZEBEH_TEST_CANDOO_ARCHIVE_CUSTOMER_ID");
+    const auto* const sandbox_message = std::getenv("JAZEBEH_TEST_CANDOO_ARCHIVE_MESSAGE_ID");
+    auto customer_id = std::int64_t{209};
+    auto provider_message_id = std::int64_t{0};
+    std::string archive_date = "2026-01-01";
+    if (sandbox_date != nullptr && sandbox_customer != nullptr && sandbox_message != nullptr) {
+        archive_date = sandbox_date;
+        customer_id = std::stoll(sandbox_customer);
+        provider_message_id = std::stoll(sandbox_message);
+    } else {
+        const auto submitted = provider->submit(context, {make_message(customer_id)});
+        ASSERT_EQ(submitted.size(), 1);
+        provider_message_id = require_provider_message_id(submitted[0]);
+    }
+    const auto customer = provider->status_by_customer(context, {customer_id}, archive_date);
     ASSERT_EQ(customer.size(), 1);
-    EXPECT_EQ(customer[0].customer_id, 209);
-    const auto message = provider->status_by_message(context, {provider_message_id}, "2026-01-01");
+    EXPECT_EQ(customer[0].customer_id, customer_id);
+    EXPECT_TRUE(
+        normalize_provider_status(customer[0].raw_status, customer[0].raw_code).has_value());
+    const auto message = provider->status_by_message(context, {provider_message_id}, archive_date);
     ASSERT_EQ(message.size(), 1);
-    EXPECT_EQ(message[0].provider_message_id, submitted[0].provider_message_id);
-    EXPECT_THROW(static_cast<void>(provider->status_by_customer(context, {209}, "2026-02-30")),
-                 ServiceError);
+    EXPECT_EQ(message[0].provider_message_id, provider_message_id);
+    EXPECT_TRUE(normalize_provider_status(message[0].raw_status, message[0].raw_code).has_value());
+    EXPECT_THROW(
+        static_cast<void>(provider->status_by_customer(context, {customer_id}, "2026-02-30")),
+        ServiceError);
+}
+
+TEST_F(CandooContract, MixedBatchOutcomesRemainCorrelatedAndPartialItemsStayAmbiguous) {
+    auto provider = adapter();
+    const auto context = OperationContext::create(std::chrono::seconds{5});
+    const auto mixed = provider->submit(
+        context, {make_message(301, "MOCK_REJECT"), make_message(302), make_message(303)});
+    ASSERT_EQ(mixed.size(), 3);
+    EXPECT_EQ(mixed[0].outcome, ProviderOutcome::rejected);
+    EXPECT_EQ(mixed[1].outcome, ProviderOutcome::accepted);
+    EXPECT_EQ(mixed[2].outcome, ProviderOutcome::accepted);
+    EXPECT_NE(mixed[1].provider_message_id, mixed[2].provider_message_id);
+
+    const auto partial =
+        provider->submit(context, {make_message(304, "MOCK_MISSING"), make_message(305)});
+    ASSERT_EQ(partial.size(), 2);
+    EXPECT_EQ(partial[0].outcome, ProviderOutcome::ambiguous);
+    EXPECT_EQ(partial[0].provider_code, "missing_response_item");
+    EXPECT_EQ(partial[1].outcome, ProviderOutcome::accepted);
+
+    const auto duplicate_provider_ids = provider->submit(
+        context, {make_message(306), make_message(307, "MOCK_DUPLICATE_PROVIDER_ID")});
+    ASSERT_EQ(duplicate_provider_ids.size(), 2);
+    EXPECT_EQ(duplicate_provider_ids[0].outcome, ProviderOutcome::ambiguous);
+    EXPECT_EQ(duplicate_provider_ids[1].outcome, ProviderOutcome::ambiguous);
 }
 
 TEST_F(CandooContract, PartialMalformedTimeoutAndLostResponsesAreAmbiguous) {
     auto provider = adapter();
-    for (const auto& body : {"MOCK_MISSING", "MOCK_MALFORMED", "MOCK_BAD_ID", "MOCK_UNPARSEABLE",
-                             "MOCK_TIMEOUT", "MOCK_LOSS"}) {
+    for (const auto& body : {"MOCK_MISSING", "MOCK_MALFORMED", "MOCK_BAD_ID", "MOCK_EXTRA",
+                             "MOCK_WRONG_ID", "MOCK_DUPLICATE_CUSTOMER", "MOCK_HTTP_201",
+                             "MOCK_UNPARSEABLE", "MOCK_TIMEOUT", "MOCK_LOSS"}) {
         const auto context = OperationContext::create(std::chrono::seconds{5});
         const auto result = provider->submit(context, {make_message(300, body)});
         ASSERT_EQ(result.size(), 1) << body;
