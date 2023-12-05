@@ -20,6 +20,7 @@ namespace {
 
 struct HttpResult {
     bool transport_ok{false};
+    bool possibly_transmitted{false};
     int status{0};
     std::string body;
 };
@@ -272,10 +273,14 @@ struct CandooAdapter::Impl {
         }
         curl_easy_setopt(client, CURLOPT_TIMEOUT_MS, static_cast<long>(timeout_ms));
         const auto result = curl_easy_perform(client);
+        long request_size = 0;
+        curl_easy_getinfo(client, CURLINFO_REQUEST_SIZE, &request_size);
         if (result != CURLE_OK) {
             circuit.record_failure();
-            return HttpResult{
-                .transport_ok = false, .status = 0, .body = curl_easy_strerror(result)};
+            return HttpResult{.transport_ok = false,
+                              .possibly_transmitted = request_size > 0,
+                              .status = 0,
+                              .body = curl_easy_strerror(result)};
         }
         long http_status = 0;
         curl_easy_getinfo(client, CURLINFO_RESPONSE_CODE, &http_status);
@@ -285,6 +290,7 @@ struct CandooAdapter::Impl {
             circuit.record_success();
         }
         return HttpResult{.transport_ok = true,
+                          .possibly_transmitted = true,
                           .status = static_cast<int>(http_status),
                           .body = std::move(response_body)};
     }
@@ -323,7 +329,17 @@ std::vector<ProviderSubmission> CandooAdapter::submit(
         return result;
     };
     auto request = nlohmann::json::array();
+    std::set<std::int64_t> expected_customers;
+    std::set<std::string> message_ids;
     for (const auto& message : messages) {
+        if (message.message_id.empty() || !message_ids.insert(message.message_id).second ||
+            message.customer_id <= 0 || !expected_customers.insert(message.customer_id).second ||
+            message.message_type < 0 || message.message_type > 5 ||
+            message.provider_retry_count < 0 || message.provider_retry_count > 10 ||
+            message.validity_period_seconds < 0 || message.validity_period_seconds > 172800) {
+            throw ServiceError{422, "invalid_provider_message",
+                               "Candoo message identifiers or delivery options are invalid"};
+        }
         request.push_back({{"srcNum", message.sender_number},
                            {"recipient", message.recipient},
                            {"body", message.body},
@@ -338,13 +354,20 @@ std::vector<ProviderSubmission> CandooAdapter::submit(
                                   static_cast<int>(messages.size()));
     } catch (const ServiceError& error) {
         if (error.code() == "provider_circuit_open" || error.code() == "rate_limiter_unavailable" ||
-            error.code() == "provider_rate_limited" || error.code() == "invalid_rate_limit") {
+            error.code() == "provider_rate_limited" || error.code() == "invalid_rate_limit" ||
+            error.code() == "provider_not_transmitted") {
             return failure(ProviderOutcome::retryable_failure, error.code());
         }
         throw;
+    } catch (const ContextException& error) {
+        return failure(ProviderOutcome::retryable_failure, error.error() == ContextError::cancelled
+                                                               ? "operation_cancelled"
+                                                               : "deadline_exceeded");
     }
     if (!response.transport_ok) {
-        return failure(ProviderOutcome::ambiguous, "response_lost");
+        return response.possibly_transmitted
+                   ? failure(ProviderOutcome::ambiguous, "response_lost")
+                   : failure(ProviderOutcome::retryable_failure, "provider_not_transmitted");
     }
     if (response.status == 408 || response.status >= 500) {
         return failure(ProviderOutcome::ambiguous, "http_" + std::to_string(response.status),
@@ -356,7 +379,7 @@ std::vector<ProviderSubmission> CandooAdapter::submit(
     }
     if (response.status != 200) {
         const auto outcome =
-            response.status == 400 ? ProviderOutcome::rejected : ProviderOutcome::retryable_failure;
+            response.status == 400 ? ProviderOutcome::rejected : ProviderOutcome::ambiguous;
         const auto code = response.body.contains("insufficient credit")
                               ? "insufficient_credit"
                               : "http_" + std::to_string(response.status);
@@ -367,10 +390,12 @@ std::vector<ProviderSubmission> CandooAdapter::submit(
         std::map<std::int64_t, nlohmann::json> by_customer;
         for (const auto& item : items) {
             const auto customer_id = integer_value(item, "customerId");
-            if (!by_customer.emplace(customer_id, item).second) {
-                throw std::invalid_argument{"duplicate provider customerId"};
+            if (!expected_customers.contains(customer_id) ||
+                !by_customer.emplace(customer_id, item).second) {
+                throw std::invalid_argument{"provider customerId correlation is invalid"};
             }
         }
+        std::set<std::int64_t> provider_message_ids;
         std::vector<ProviderSubmission> result;
         for (const auto& message : messages) {
             const auto found = by_customer.find(message.customer_id);
@@ -387,8 +412,8 @@ std::vector<ProviderSubmission> CandooAdapter::submit(
             const auto status_code = integer_value_int(item, "statusCode", false);
             if (status == "ACCEPTED" && status_code == 200) {
                 const auto provider_id = integer_value(item, "messageId");
-                if (provider_id <= 0) {
-                    throw std::invalid_argument{"invalid provider message ID"};
+                if (provider_id <= 0 || !provider_message_ids.insert(provider_id).second) {
+                    throw std::invalid_argument{"invalid or duplicate provider message ID"};
                 }
                 result.push_back(ProviderSubmission{.message_id = message.message_id,
                                                     .outcome = ProviderOutcome::accepted,
