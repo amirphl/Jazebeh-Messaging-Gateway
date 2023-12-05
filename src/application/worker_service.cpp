@@ -124,6 +124,7 @@ struct WorkerService::Impl {
     std::unique_ptr<SubmissionService> submission;
     std::unique_ptr<StatusService> status;
     std::unique_ptr<HousekeepingService> housekeeping;
+    std::optional<std::chrono::steady_clock::time_point> next_submission_flush;
     std::chrono::steady_clock::time_point last_recovery{};
     std::chrono::steady_clock::time_point last_inbound{};
     std::optional<std::chrono::steady_clock::time_point> last_reconciliation;
@@ -145,8 +146,11 @@ void WorkerService::run_once(JobContext& context) {
     if (impl_->inbox) {
         impl_->inbox->consume_once(context.operation());
     }
-    if (impl_->submission) {
+    if (impl_->submission &&
+        (!impl_->next_submission_flush || now >= *impl_->next_submission_flush)) {
         impl_->submission->submit_once(context.operation(), impl_->owner);
+        impl_->next_submission_flush =
+            now + std::chrono::milliseconds{impl_->config.candoo.batch_flush_ms};
     }
     if (impl_->status) {
         impl_->status->poll_once(context.operation(), impl_->owner);
