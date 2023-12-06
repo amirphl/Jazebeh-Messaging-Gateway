@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <iomanip>
 #include <sstream>
 
@@ -154,11 +155,22 @@ const std::map<std::string, std::string>& OperationContext::metadata() const noe
 }
 
 void OperationContext::set_metadata(std::string key, std::string value) {
-    static constexpr std::array<std::string_view, 7> forbidden{
-        "password", "secret", "token", "api_key", "authorization", "body", "recipient"};
+    auto normalized = key;
+    std::ranges::transform(normalized, normalized.begin(), [](const unsigned char character) {
+        return static_cast<char>(std::tolower(character));
+    });
+    static constexpr std::array<std::string_view, 11> reserved_keys{
+        "timestamp",  "level",          "role",     "version", "host",     "event",
+        "request_id", "correlation_id", "trace_id", "span_id", "tenant_id"};
+    const auto reserved = std::ranges::contains(reserved_keys, normalized);
+    std::erase_if(normalized,
+                  [](const char character) { return character == '_' || character == '-'; });
+    static constexpr std::array<std::string_view, 7> sensitive_keys{
+        "password", "secret", "token", "apikey", "authorization", "body", "recipient"};
     const auto sensitive = std::ranges::any_of(
-        forbidden, [&key](const std::string_view fragment) { return key.contains(fragment); });
-    if (sensitive) {
+        sensitive_keys,
+        [&normalized](const std::string_view fragment) { return normalized.contains(fragment); });
+    if (sensitive || reserved) {
         throw std::invalid_argument("unsafe metadata key '" + key + "'");
     }
     metadata_.insert_or_assign(std::move(key), std::move(value));
