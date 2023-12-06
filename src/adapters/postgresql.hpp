@@ -94,6 +94,7 @@ class Database {
     [[nodiscard]] SqlTransaction begin(const OperationContext& context) const;
     [[nodiscard]] bool available() const noexcept;
     [[nodiscard]] std::size_t pool_size() const noexcept;
+    void set_operation_timeout(std::chrono::milliseconds timeout);
     void close();
 
    private:
