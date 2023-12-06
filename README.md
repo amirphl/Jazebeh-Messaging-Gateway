@@ -230,7 +230,7 @@ Message creation requires `Idempotency-Key`; authentication uses `X-API-Key`. Pr
 
 The deterministic mock contract suite runs with dependency integration tests and covers active and archived status lookups by both correlation ID types. Archived customer IDs use `/api/v3.0.1/get-status-archive-customer-id/YYYY-MM-DD`; archived provider message IDs use `/api/v3.0.1/get-status-archive/YYYY-MM-DD`. Dates are the provider-local submission dates after the 48-hour active window.
 
-To execute the valid-send and active-status sandbox checks explicitly, provide verified contractual limits and a test recipient; the API key is read from a file and is never a command-line argument:
+To execute valid-send, active-status, and invalid-credential sandbox checks explicitly, provide verified contractual limits and a test recipient; the API key is read from a file and is never a command-line argument. Submission batches contain at most 100 messages and flush on the positive `candoo.batch_flush_ms` cadence using independent reusable HTTP connections.
 
 ```bash
 python3 tests/contract/candoo_contract.py build/Release/jazebeh-candoo-contract-test \
@@ -240,7 +240,14 @@ python3 tests/contract/candoo_contract.py build/Release/jazebeh-candoo-contract-
   --requests-per-second VERIFIED_RPS
 ```
 
-The sandbox command performs real provider requests. Development configuration keeps Candoo disabled until its secret and contractual messages/second limit are configured. Authenticated archive verification additionally requires known IDs from a message older than 48 hours; route probes and mock responses do not replace that sandbox check.
+The sandbox command performs real provider requests. Add `--verify-batch-100` to include a real 100-message batch, which may incur provider charges. Deterministic mock tests cover the 100-item ceiling, rejected items, insufficient credit, rate limiting, timeouts, response loss, and malformed responses; these fault scenarios are not forced against a real account. Development configuration keeps Candoo disabled until its secret and contractual messages/second limit are configured. Authenticated archive verification additionally requires known IDs from a message older than 48 hours. Add all three archive arguments to run both archived lookups:
+
+```bash
+  --archive-date YYYY-MM-DD --archive-customer-id CUSTOMER_ID \
+  --archive-message-id MESSAGE_ID
+```
+
+The archive date is the provider-local submission date. These values and the API key stay outside source control. Route probes and mock responses do not replace that sandbox check.
 
 `candoo.verification_minutes` controls the 15–120 minute delivery verification window and defaults to 60. `candoo.status_poll_interval_seconds` independently controls active and terminal-status polling; terminal polling detects late corrections, which append observations and move the message to finance review without mutating ledger history. Unresolved and contradictory statuses retain their reservation.
 
