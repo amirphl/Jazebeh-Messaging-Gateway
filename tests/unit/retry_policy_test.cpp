@@ -22,17 +22,26 @@ TEST(RetryPolicyTest, AppliesBoundedExponentialFullJitter) {
     EXPECT_THROW(static_cast<void>(zero.delay(0)), std::invalid_argument);
 }
 
-TEST(CircuitBreakerTest, OpensAndRecoversAfterProbe) {
+TEST(CircuitBreakerTest, OpensAndRecoversAfterSingleHalfOpenProbe) {
     CircuitBreaker circuit{2, std::chrono::milliseconds{1}};
     circuit.record_failure();
     EXPECT_TRUE(circuit.allow_request());
     circuit.record_failure();
     EXPECT_TRUE(circuit.open());
+    EXPECT_EQ(circuit.state(), CircuitState::open);
+    EXPECT_FALSE(circuit.allow_request());
+    std::this_thread::sleep_for(std::chrono::milliseconds{2});
+    EXPECT_TRUE(circuit.allow_request());
+    EXPECT_EQ(circuit.state(), CircuitState::half_open);
+    EXPECT_FALSE(circuit.allow_request());
+    circuit.record_failure();
+    EXPECT_EQ(circuit.state(), CircuitState::open);
     EXPECT_FALSE(circuit.allow_request());
     std::this_thread::sleep_for(std::chrono::milliseconds{2});
     EXPECT_TRUE(circuit.allow_request());
     circuit.record_success();
     EXPECT_FALSE(circuit.open());
+    EXPECT_EQ(circuit.state(), CircuitState::closed);
 }
 
 }  // namespace
