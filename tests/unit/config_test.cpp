@@ -85,6 +85,7 @@ TEST(ConfigTest, RejectsInvalidPoolsUrlsAndProviderLimits) {
     EXPECT_THROW(load(development_config(), {{"JAZEBEH__CANDOO__BASE_URL", "not-a-url"}}), Error);
     EXPECT_THROW(load(development_config(), {{"JAZEBEH__DATABASE__SSLMODE", "invalid"}}), Error);
     EXPECT_THROW(load(development_config(), {{"JAZEBEH__CANDOO__MAX_BATCH_SIZE", "101"}}), Error);
+    EXPECT_THROW(load(development_config(), {{"JAZEBEH__CANDOO__BATCH_FLUSH_MS", "0"}}), Error);
     EXPECT_THROW(load(development_config(), {{"JAZEBEH__CANDOO__VERIFICATION_MINUTES", "14"}}),
                  Error);
     EXPECT_THROW(load(development_config(), {{"JAZEBEH__CANDOO__VERIFICATION_MINUTES", "121"}}),
@@ -144,11 +145,16 @@ TEST(ConfigTest, DiagnosticsNeverContainSecrets) {
         {"JAZEBEH__REDIS__TLS", "true"},
         {"JAZEBEH__REDIS__PASSWORD_FILE", secret.string()},
         {"JAZEBEH__REDIS__CA_FILE", "/run/secrets/redis-ca"},
+        {"JAZEBEH__CANDOO__ENABLED", "true"},
+        {"JAZEBEH__CANDOO__BASE_URL", "https://api.candoosms.com"},
+        {"JAZEBEH__CANDOO__API_KEY_FILE", secret.string()},
+        {"JAZEBEH__CANDOO__MAX_MESSAGES_PER_SECOND", "10"},
     };
     const auto config = load(development_config(), production);
     const auto diagnostics = safe_diagnostics(config);
     EXPECT_EQ(diagnostics.find("do-not-print-this-secret"), std::string::npos);
     EXPECT_NE(diagnostics.find("password_configured"), std::string::npos);
+    EXPECT_NE(diagnostics.find("api_key_configured"), std::string::npos);
     production.emplace("JAZEBEH__KAFKA__INITIAL_OFFSET", "latest");
     EXPECT_THROW(load(development_config(), production), Error);
 }
