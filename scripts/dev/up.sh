@@ -10,9 +10,12 @@ if (( $# > 1 )); then
 fi
 
 case "${1:-}" in
-    "") build=(--build) ;;
-    --no-build) build=() ;;
+    "" | --no-build) ;;
     *) echo "Usage: $0 [--no-build]" >&2; exit 2 ;;
 esac
 
-"${compose[@]}" up --wait "${build[@]}"
+if [[ "${1:-}" == "--no-build" ]]; then
+    "${compose[@]}" up --wait
+else
+    "${compose[@]}" up --wait --build
+fi
