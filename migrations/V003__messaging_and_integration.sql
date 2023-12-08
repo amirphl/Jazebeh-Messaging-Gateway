@@ -5,6 +5,7 @@ CREATE TABLE messaging.message_registry (
     tenant_id uuid NOT NULL REFERENCES identity.tenants(id),
     client_message_id text NOT NULL CHECK (length(client_message_id) BETWEEN 1 AND 128),
     accepted_at timestamptz NOT NULL,
+    CONSTRAINT message_registry_tenant_key UNIQUE (id, tenant_id),
     UNIQUE (tenant_id, client_message_id)
 );
 
@@ -49,7 +50,13 @@ CREATE TABLE messaging.messages (
     submit_attempts integer NOT NULL DEFAULT 0 CHECK (submit_attempts >= 0),
     last_error_code text,
     finance_review boolean NOT NULL DEFAULT false,
-    PRIMARY KEY (id, accepted_at)
+    PRIMARY KEY (id, accepted_at),
+    CONSTRAINT messages_registry_tenant_fk
+        FOREIGN KEY (id, tenant_id)
+        REFERENCES messaging.message_registry(id, tenant_id),
+    CONSTRAINT messages_tenant_sender_fk
+        FOREIGN KEY (tenant_id, sender_id)
+        REFERENCES identity.tenant_senders(tenant_id, sender_id)
 ) PARTITION BY RANGE (accepted_at);
 
 CREATE INDEX messages_tenant_keyset ON messaging.messages (tenant_id, accepted_at DESC, id DESC);
@@ -120,7 +127,10 @@ CREATE TABLE messaging.inbound_messages (
     received_at timestamptz NOT NULL,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     seen_at timestamptz,
-    UNIQUE (provider_id, provider_message_id)
+    UNIQUE (provider_id, provider_message_id),
+    CONSTRAINT inbound_tenant_sender_fk
+        FOREIGN KEY (tenant_id, sender_id)
+        REFERENCES identity.tenant_senders(tenant_id, sender_id)
 );
 
 CREATE INDEX inbound_tenant_keyset ON messaging.inbound_messages (tenant_id, received_at DESC, id DESC);
