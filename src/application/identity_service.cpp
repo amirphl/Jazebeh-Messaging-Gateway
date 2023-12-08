@@ -405,10 +405,15 @@ nlohmann::json IdentityService::execute_admin(const OperationContext& context,
                 "ON CONFLICT (tenant_id, sender_id) DO UPDATE SET revoked_at = NULL",
                 tenant_id, sender_id);
         } else {
-            transaction.execute(context,
-                                "UPDATE identity.tenant_senders SET revoked_at = clock_timestamp() "
-                                "WHERE tenant_id = ? AND sender_id = ?",
-                                tenant_id, sender_id);
+            const auto revoked = transaction.execute(
+                context,
+                "UPDATE identity.tenant_senders SET revoked_at = clock_timestamp() "
+                "WHERE tenant_id = ? AND sender_id = ? RETURNING tenant_id",
+                tenant_id, sender_id);
+            if (revoked.empty()) {
+                throw ServiceError{404, "sender_assignment_not_found",
+                                   "sender assignment does not exist for this tenant"};
+            }
         }
         insert_audit(transaction, context, operator_name, reason, command, "sender_assignment",
                      sender_id, tenant_id);
