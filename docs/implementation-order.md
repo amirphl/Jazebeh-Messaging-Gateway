@@ -225,7 +225,7 @@ must not be postponed until the end.
 
 ### Implement
 
-1.  Create the Git repository and protect the main branch.
+1.  Create the Git repository.
 2.  Establish the initial directory layout:
     -   `src/domain`
     -   `src/application`
