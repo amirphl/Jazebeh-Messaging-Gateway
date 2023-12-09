@@ -13,7 +13,7 @@ while (($#)); do
     shift
 done
 [[ "${target}" == latest ]] || { echo "Only ordered migration to latest is supported" >&2; exit 2; }
-operation_init "db-migrate" "${dry[@]}"
+operation_init "db-migrate" ${dry[@]+"${dry[@]}"}
 require_commands test
 gateway="${JAZEBEH_GATEWAY_BIN:-${root}/build/Release/jazebeh-gateway}"
 run_operation test -x "${gateway}"
