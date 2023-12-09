@@ -40,6 +40,17 @@ class RedisCheck final : public IDependencyCheck {
     config::Redis config_;
 };
 
+class AdmissionCheck final : public IDependencyCheck {
+   public:
+    AdmissionCheck(const Database& database, config::Admission config);
+    [[nodiscard]] std::string_view name() const noexcept override;
+    [[nodiscard]] DependencyStatus check(const OperationContext& context) noexcept override;
+
+   private:
+    const Database& database_;
+    config::Admission config_;
+};
+
 [[nodiscard]] std::vector<std::unique_ptr<IDependencyCheck>> make_dependency_checks(
     const config::Config& config, const Database& database);
 
