@@ -35,6 +35,13 @@ DependencyStatus available(std::string name, std::string detail) {
                             .checked_at = std::chrono::system_clock::now()};
 }
 
+DependencyStatus status(std::string name, const bool healthy, std::string detail) {
+    return DependencyStatus{.name = std::move(name),
+                            .healthy = healthy,
+                            .detail = std::move(detail),
+                            .checked_at = std::chrono::system_clock::now()};
+}
+
 void kafka_set(rd_kafka_conf_t* config, const char* key, const std::string& value) {
     char error[256]{};
     if (rd_kafka_conf_set(config, key, value.c_str(), error, sizeof(error)) != RD_KAFKA_CONF_OK) {
@@ -172,12 +179,45 @@ DependencyStatus RedisCheck::check(const OperationContext& context) noexcept {
     }
 }
 
+AdmissionCheck::AdmissionCheck(const Database& database, config::Admission config)
+    : database_{database}, config_{std::move(config)} {}
+
+std::string_view AdmissionCheck::name() const noexcept { return "admission"; }
+
+DependencyStatus AdmissionCheck::check(const OperationContext& context) noexcept {
+    try {
+        context.throw_if_cancelled();
+        const auto pending = database_.execute(
+            context,
+            "SELECT count(*)::bigint AS count, coalesce(floor(extract(epoch FROM "
+            "clock_timestamp() - min(accepted_at)))::bigint, 0) AS oldest_age_seconds "
+            "FROM messaging.messages WHERE status IN ('accepted','queued','submitting')");
+        if (pending[0]["count"].as<std::int64_t>() >= config_.max_pending_messages) {
+            return status("admission", false, "max_pending_messages");
+        }
+        if (pending[0]["oldest_age_seconds"].as<std::int64_t>() >=
+            config_.max_pending_age_seconds) {
+            return status("admission", false, "max_pending_age_seconds");
+        }
+        const auto backlog = database_.execute(
+            context, "SELECT count(*)::bigint FROM integration.outbox WHERE published_at IS NULL");
+        if (backlog[0][0].as<std::int64_t>() >= config_.max_outbox_backlog) {
+            return status("admission", false, "max_outbox_backlog");
+        }
+        context.throw_if_cancelled();
+        return status("admission", true, "accepting");
+    } catch (const std::exception&) {
+        return status("admission", false, "unavailable");
+    }
+}
+
 std::vector<std::unique_ptr<IDependencyCheck>> make_dependency_checks(const config::Config& config,
                                                                       const Database& database) {
     std::vector<std::unique_ptr<IDependencyCheck>> checks;
     checks.push_back(std::make_unique<PostgreSQLCheck>(database));
     checks.push_back(std::make_unique<KafkaCheck>(config.kafka));
     checks.push_back(std::make_unique<RedisCheck>(config.redis));
+    checks.push_back(std::make_unique<AdmissionCheck>(database, config.admission));
     return checks;
 }
 
