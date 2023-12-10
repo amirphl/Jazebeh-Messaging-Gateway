@@ -44,6 +44,7 @@ class HttpServer {
                                                            const OperationContext& context,
                                                            std::int64_t retry_after = 0) const;
     [[nodiscard]] nlohmann::json health_document(const HealthSnapshot& snapshot) const;
+    std::string admission_block_reason() const;
     void register_health_handlers();
     void register_sample_handler();
     void register_documentation_handlers();
