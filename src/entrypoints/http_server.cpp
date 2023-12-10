@@ -354,6 +354,15 @@ void HttpServer::register_documentation_handlers() {
         {drogon::Get});
 }
 
+std::string HttpServer::admission_block_reason() const {
+    for (const auto& dependency : health_.snapshot().dependencies) {
+        if (dependency.name == "admission") {
+            return dependency.healthy ? std::string{} : dependency.detail;
+        }
+    }
+    return "unavailable";
+}
+
 nlohmann::json HttpServer::parse_json(const drogon::HttpRequestPtr& request) const {
     try {
         return nlohmann::json::parse(request->getBody());
@@ -457,7 +466,8 @@ void HttpServer::register_customer_handlers() {
             return ApiResult{.status = drogon::k202Accepted,
                              .body = messages_.accept(context, *context.tenant_id(),
                                                       request->getHeader("idempotency-key"),
-                                                      parse_json(request), false)};
+                                                      parse_json(request), false,
+                                                      admission_block_reason())};
         });
     register_protected(
         "/v1/messages/batch", drogon::Post, "messages:send",
@@ -465,7 +475,8 @@ void HttpServer::register_customer_handlers() {
             return ApiResult{.status = drogon::k202Accepted,
                              .body = messages_.accept(context, *context.tenant_id(),
                                                       request->getHeader("idempotency-key"),
-                                                      parse_json(request), true)};
+                                                      parse_json(request), true,
+                                                      admission_block_reason())};
         });
     register_protected(
         "/v1/messages/lookup", drogon::Post, "messages:read",
