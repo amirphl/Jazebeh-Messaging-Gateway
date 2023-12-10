@@ -9,7 +9,7 @@ class HousekeepingService {
    public:
     HousekeepingService(const Database& database, FinanceService& finance,
                         IInboundProvider* inbound_provider, config::Finance config,
-                        std::string provider_timezone);
+                        std::string provider_timezone, std::int64_t verification_minutes);
 
     int recover_once(const OperationContext& context, const std::string& owner);
     int refund_once(const OperationContext& context, const std::string& owner);
@@ -22,6 +22,7 @@ class HousekeepingService {
     IInboundProvider* inbound_provider_;
     config::Finance config_;
     std::string provider_timezone_;
+    std::int64_t verification_minutes_{60};
 };
 
 }  // namespace jazebeh
