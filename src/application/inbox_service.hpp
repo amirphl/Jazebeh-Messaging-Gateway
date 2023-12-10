@@ -8,7 +8,8 @@ namespace jazebeh {
 class InboxService {
    public:
     InboxService(const Database& database, KafkaConsumer& consumer);
-    int consume_once(const OperationContext& context);
+    int consume_once(const OperationContext& context,
+                     std::chrono::milliseconds poll_timeout = std::chrono::milliseconds{100});
 
    private:
     const Database& database_;
