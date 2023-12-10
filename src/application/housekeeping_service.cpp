@@ -21,12 +21,14 @@ bool lock_singleton(SqlTransaction& transaction, const OperationContext& context
 
 HousekeepingService::HousekeepingService(const Database& database, FinanceService& finance,
                                          IInboundProvider* inbound_provider, config::Finance config,
-                                         std::string provider_timezone)
+                                         std::string provider_timezone,
+                                         const std::int64_t verification_minutes)
     : database_{database},
       finance_{finance},
       inbound_provider_{inbound_provider},
       config_{std::move(config)},
-      provider_timezone_{std::move(provider_timezone)} {}
+      provider_timezone_{std::move(provider_timezone)},
+      verification_minutes_{verification_minutes} {}
 
 int HousekeepingService::recover_once(const OperationContext& context, const std::string& owner) {
     auto transaction = database_.begin(context);
@@ -37,15 +39,17 @@ int HousekeepingService::recover_once(const OperationContext& context, const std
         context,
         "UPDATE messaging.messages SET lease_owner = NULL, lease_expires_at = NULL "
         "WHERE status IN ('queued', 'provider_accepted', 'delivery_pending', "
-        "'submission_unknown', 'delivered') AND lease_expires_at < clock_timestamp()");
+        "'submission_unknown', 'delivered', 'failed', 'blacklisted', 'provider_rejected') "
+        "AND lease_expires_at < clock_timestamp()");
     const auto ambiguous = transaction.execute(
         context,
         "UPDATE messaging.messages SET status = 'submission_unknown', "
         "next_status_poll_at = clock_timestamp(), verification_deadline = "
-        "coalesce(verification_deadline, clock_timestamp() + interval '1 hour'), "
+        "coalesce(verification_deadline, clock_timestamp() + (?::bigint * interval '1 minute')), "
         "last_error_code = 'worker_lease_expired', lease_owner = NULL, lease_expires_at = NULL "
         "WHERE status = 'submitting' AND lease_expires_at < clock_timestamp() "
-        "RETURNING id, tenant_id");
+        "RETURNING id, tenant_id",
+        verification_minutes_);
     for (const auto& row : ambiguous) {
         insert_worker_event(transaction, context, "message.status.changed",
                             row["id"].as<std::string>(), row["tenant_id"].as<std::string>(),
