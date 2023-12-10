@@ -197,9 +197,11 @@ MessageService::MessageService(const Database& database, FinanceService& finance
 
 nlohmann::json MessageService::accept(const OperationContext& context, const std::string& tenant_id,
                                       const std::string& idempotency_key,
-                                      const nlohmann::json& payload, const bool batch) {
+                                      const nlohmann::json& payload, const bool batch,
+                                      const std::string& admission_block_reason) {
     try {
-        return accept_transaction(context, tenant_id, idempotency_key, payload, batch);
+        return accept_transaction(context, tenant_id, idempotency_key, payload, batch,
+                                  admission_block_reason);
     } catch (const drogon::orm::SqlError& error) {
         const auto& state = error.sqlState();
         if (state == "P0002") {
@@ -225,7 +227,8 @@ nlohmann::json MessageService::accept(const OperationContext& context, const std
 nlohmann::json MessageService::accept_transaction(const OperationContext& context,
                                                   const std::string& tenant_id,
                                                   const std::string& idempotency_key,
-                                                  const nlohmann::json& payload, const bool batch) {
+                                                  const nlohmann::json& payload, const bool batch,
+                                                  const std::string& admission_block_reason) {
     if (idempotency_key.size() < 16 || idempotency_key.size() > 128 ||
         std::ranges::any_of(idempotency_key, [](const unsigned char character) {
             return character < 0x21U || character > 0x7eU;
@@ -261,6 +264,10 @@ nlohmann::json MessageService::accept_transaction(const OperationContext& contex
         auto response = nlohmann::json::parse(existing[0]["response"].as<std::string>());
         transaction.commit(context);
         return response;
+    }
+    if (!admission_block_reason.empty()) {
+        throw ServiceError{503, "admission_closed",
+                           "message admission is closed: " + admission_block_reason};
     }
     transaction.execute(context,
                         "INSERT INTO messaging.idempotency_requests(tenant_id, key, request_hash) "
