@@ -9,12 +9,13 @@ namespace jazebeh {
 InboxService::InboxService(const Database& database, KafkaConsumer& consumer)
     : database_{database}, consumer_{consumer} {}
 
-int InboxService::consume_once(const OperationContext& context) {
+int InboxService::consume_once(const OperationContext& context,
+                               const std::chrono::milliseconds poll_timeout) {
     if (needs_reset_) {
         consumer_.reset();
         needs_reset_ = false;
     }
-    auto message = consumer_.poll(context, std::chrono::milliseconds{100});
+    auto message = consumer_.poll(context, poll_timeout);
     if (!message) {
         return 0;
     }
