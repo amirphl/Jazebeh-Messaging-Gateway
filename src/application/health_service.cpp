@@ -50,7 +50,9 @@ HealthSnapshot HealthService::refresh(OperationContext& context) {
 
     HealthSnapshot next{
         .ready = std::ranges::all_of(statuses,
-                                     [](const DependencyStatus& status) { return status.healthy; }),
+                                     [](const DependencyStatus& status) {
+                                         return status.name == "admission" || status.healthy;
+                                     }),
         .dependencies = std::move(statuses)};
     {
         std::lock_guard lock{mutex_};
