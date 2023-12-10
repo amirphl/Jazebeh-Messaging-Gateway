@@ -106,7 +106,8 @@ struct WorkerService::Impl {
         if (role == Role::submit_worker || role == Role::status_worker ||
             role == Role::inbound_sync_worker || role == Role::refund_worker) {
             housekeeping = std::make_unique<HousekeepingService>(
-                database, finance, candoo.get(), config.finance, config.app.timezone);
+                database, finance, candoo.get(), config.finance, config.app.timezone,
+                config.candoo.verification_minutes);
         }
     }
 
@@ -144,7 +145,13 @@ void WorkerService::run_once(JobContext& context) {
         impl_->outbox->relay_once(context.operation(), impl_->owner);
     }
     if (impl_->inbox) {
-        impl_->inbox->consume_once(context.operation());
+        for (int index = 0; index < impl_->config.candoo.max_batch_size; ++index) {
+            const auto consumed = impl_->inbox->consume_once(
+                context.operation(), std::chrono::milliseconds{index == 0 ? 100 : 0});
+            if (consumed == 0) {
+                break;
+            }
+        }
     }
     if (impl_->submission && now >= impl_->next_submission_flush.value_or(now)) {
         impl_->submission->submit_once(context.operation(), impl_->owner);
