@@ -14,7 +14,8 @@ class MessageService {
     [[nodiscard]] nlohmann::json accept(const OperationContext& context,
                                         const std::string& tenant_id,
                                         const std::string& idempotency_key,
-                                        const nlohmann::json& payload, bool batch);
+                                        const nlohmann::json& payload, bool batch,
+                                        const std::string& admission_block_reason = {});
     [[nodiscard]] nlohmann::json detail(const OperationContext& context,
                                         const std::string& tenant_id,
                                         const std::string& message_id) const;
@@ -26,7 +27,8 @@ class MessageService {
     [[nodiscard]] nlohmann::json accept_transaction(const OperationContext& context,
                                                     const std::string& tenant_id,
                                                     const std::string& idempotency_key,
-                                                    const nlohmann::json& payload, bool batch);
+                                                    const nlohmann::json& payload, bool batch,
+                                                    const std::string& admission_block_reason);
 
     const Database& database_;
     FinanceService& finance_;
