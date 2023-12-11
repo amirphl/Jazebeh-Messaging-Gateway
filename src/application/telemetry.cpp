@@ -100,6 +100,7 @@ struct Telemetry::Impl {
     opentelemetry::nostd::unique_ptr<metrics_api::Counter<std::uint64_t>> jobs;
     opentelemetry::nostd::unique_ptr<metrics_api::Counter<std::uint64_t>> dependency_checks;
     opentelemetry::nostd::unique_ptr<metrics_api::Histogram<double>> database_duration;
+    opentelemetry::nostd::unique_ptr<metrics_api::Histogram<double>> request_duration;
     std::mutex metrics_mutex;
 };
 
@@ -147,6 +148,8 @@ Telemetry::Telemetry(const Role role, std::string app_version, std::string host,
     impl_->meter = impl_->meter_provider->GetMeter("jazebeh.gateway", "0.2.0");
     impl_->database_duration = impl_->meter->CreateDoubleHistogram(
         "jazebeh.database.duration", "Database operation duration", "ms");
+    impl_->request_duration = impl_->meter->CreateDoubleHistogram(
+        "jazebeh.http.duration", "API request duration", "ms");
     impl_->requests = impl_->meter->CreateUInt64Counter("jazebeh.http.requests");
     impl_->request_errors = impl_->meter->CreateUInt64Counter("jazebeh.http.errors");
     impl_->jobs = impl_->meter->CreateUInt64Counter("jazebeh.worker.jobs");
@@ -198,6 +201,11 @@ void Telemetry::record_request(const std::string_view route, const int status_co
                          {{"http.route", otel_string(route)},
                           {"http.status_code", static_cast<std::int64_t>(status_code)},
                           {"http.duration_ms", static_cast<std::int64_t>(duration.count())}});
+    impl_->request_duration->Record(
+        std::chrono::duration<double, std::milli>(duration).count(),
+        {{"http.route", otel_string(route)},
+         {"http.status_code", static_cast<std::int64_t>(status_code)}},
+        opentelemetry::context::Context{});
     if (status_code >= 500) {
         impl_->request_errors->Add(std::uint64_t{1}, {{"http.route", otel_string(route)}});
     }
