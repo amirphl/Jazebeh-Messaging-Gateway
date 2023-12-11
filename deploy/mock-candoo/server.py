@@ -14,6 +14,7 @@ class CandooHandler(BaseHTTPRequestHandler):
     server_version = "JazebehCandooMock/1.0"
     store_lock = threading.Lock()
     submissions = {}
+    submission_requests = 0
 
     def log_message(self, format_string, *args):
         return
@@ -46,6 +47,11 @@ class CandooHandler(BaseHTTPRequestHandler):
             self.send_json(401, {"statusCode": 401, "message": "API key is not valid."})
             return
         parsed = urlparse(self.path)
+        if parsed.path == "/__control/stats":
+            with self.store_lock:
+                requests = self.submission_requests
+            self.send_json(200, {"submission_requests": requests})
+            return
         if parsed.path == "/api/v3.0.1/balance":
             self.send_json(200, 1000000)
             return
@@ -76,6 +82,8 @@ class CandooHandler(BaseHTTPRequestHandler):
             self.send_json(400, {"status": "invalid_json"})
             return
         if self.path == "/api/v3.0.1/send":
+            with self.store_lock:
+                type(self).submission_requests += 1
             self.submit(document)
             return
         parsed = urlparse(self.path)
