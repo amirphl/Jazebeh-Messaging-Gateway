@@ -44,6 +44,10 @@ def main():
             "JAZEBEH_TEST_CANDOO_MPS": str(args.messages_per_second),
             "JAZEBEH_TEST_CANDOO_RPS": str(args.requests_per_second),
             "JAZEBEH_TEST_CANDOO_SANDBOX": "true",
+            # Real HTTPS round-trips exceed the mock's 200 ms timeout; use
+            # realistic values for the sandbox gate.
+            "JAZEBEH_TEST_CANDOO_REQUEST_TIMEOUT_MS": "10000",
+            "JAZEBEH_TEST_CANDOO_CONNECT_TIMEOUT_MS": "5000",
         })
         archive_values = (args.archive_date, args.archive_customer_id, args.archive_message_id)
         if any(value is not None for value in archive_values) and not all(
