@@ -47,8 +47,10 @@ def main():
         "JAZEBEH__CANDOO__RECONCILIATION_DELAY_MS": "100",
         "JAZEBEH__CANDOO__RECONCILIATION_MAX_AGE_HOURS": "1",
         "JAZEBEH__CANDOO__RETRY_BASE_MS": "1", "JAZEBEH__CANDOO__RETRY_MAX_MS": "5",
+        "JAZEBEH__CANDOO__BATCH_FLUSH_MS": "20",
         "JAZEBEH__CANDOO__FIRST_STATUS_POLL_MINUTES": "1",
         "JAZEBEH__CANDOO__STATUS_POLL_INTERVAL_SECONDS": "1",
+        "JAZEBEH__CANDOO__VERIFICATION_MINUTES": "120",
         "JAZEBEH__FINANCE__REFUND_MIN_AGE_HOURS": "0",
         "JAZEBEH__FINANCE__REFUND_SCHEDULE": "* * * * *",
     })
@@ -175,6 +177,30 @@ def main():
             sql(f"UPDATE messaging.messages SET next_status_poll_at = clock_timestamp(), "
                 f"verification_deadline = clock_timestamp() - interval '1 second' WHERE id = '{message_id}'")
 
+        # Events already available when submission resumes must share one bounded provider batch.
+        submit_process = next(process for role, process in processes if role == "submit-worker")
+        submit_process.send_signal(signal.SIGSTOP)
+        requests_before = request(mock_port, "GET", "/__control/stats", key="diagnostic")[1][
+            "submission_requests"]
+        cadence_first = send("batch-cadence-first", "batch cadence first")
+        cadence_second = send("batch-cadence-second", "batch cadence second")
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            if sql(f"SELECT count(*) FROM integration.outbox WHERE aggregate_id IN "
+                   f"('{cadence_first}', '{cadence_second}') AND published_at IS NOT NULL") == "2":
+                break
+            time.sleep(0.05)
+        else:
+            raise RuntimeError("batching test events were not published")
+        started = time.monotonic()
+        submit_process.send_signal(signal.SIGCONT)
+        wait_for(cadence_first, "status", "provider_accepted", timeout=10)
+        wait_for(cadence_second, "status", "provider_accepted", timeout=10)
+        requests_after = request(mock_port, "GET", "/__control/stats", key="diagnostic")[1][
+            "submission_requests"]
+        assert requests_after == requests_before + 1, (requests_before, requests_after)
+        assert time.monotonic() - started < 1
+
         # A failed inbox transaction must be retried before later offsets can pass it.
         sql("CREATE FUNCTION integration.fail_inbox_test() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected inbox failure'; END $$")
         sql("CREATE TRIGGER fail_inbox_test BEFORE INSERT ON integration.inbox FOR EACH ROW EXECUTE FUNCTION integration.fail_inbox_test()")
@@ -275,6 +301,17 @@ def main():
         assert sql(f"SELECT count(*) FROM finance.journals WHERE message_id = '{failed}' AND operation = 'refund'") == "1"
         assert sql(f"SELECT count(*) FROM integration.outbox WHERE aggregate_id = '{failed}' AND event_type = 'message.status.changed' AND payload->>'status' = 'failed'") == "1"
 
+        # A stale lease on a terminal message must still be recovered by housekeeping.
+        sql(f"UPDATE messaging.messages SET lease_owner = 'expired-worker', "
+            f"lease_expires_at = clock_timestamp() - interval '1 second', "
+            f"next_status_poll_at = clock_timestamp() + interval '1 hour' WHERE id = '{failed}'")
+        terminal_recovery_deadline = time.time() + 40
+        while time.time() < terminal_recovery_deadline:
+            if sql(f"SELECT coalesce(lease_owner, '') FROM messaging.messages WHERE id = '{failed}'") == "":
+                break
+            time.sleep(0.2)
+        assert sql(f"SELECT coalesce(lease_owner, '') FROM messaging.messages WHERE id = '{failed}'") == ""
+
         rejected = send("rejected", "MOCK_REJECT")
         wait_for(rejected, "financial_state", "released")
         assert sql(f"SELECT count(*) FROM finance.journals WHERE message_id = '{rejected}' AND operation = 'release'") == "1"
@@ -304,6 +341,19 @@ def main():
             f"UPDATE messaging.messages SET status = 'submission_unknown', provider_customer_id = -1, next_status_poll_at = clock_timestamp() WHERE id = '{expired}'; COMMIT")
         wait_for(expired, "status", "manual_review")
         assert sql(f"SELECT financial_state FROM messaging.messages WHERE id = '{expired}'") == "reserved"
+
+        # A worker that died mid-submission must recover with the configured verification window.
+        stuck = send("stuck-submitting", "stuck submitting")
+        wait_for(stuck, "status", "provider_accepted")
+        sql(f"BEGIN; UPDATE messaging.messages SET status = 'submitting', lease_owner = 'dead-worker', "
+            f"lease_expires_at = clock_timestamp() - interval '1 second', verification_deadline = NULL, "
+            f"provider_customer_id = -1, provider_message_id = NULL, "
+            f"next_status_poll_at = clock_timestamp() WHERE id = '{stuck}'; COMMIT")
+        wait_for(stuck, "status", "submission_unknown", timeout=45)
+        recovered_minutes = int(sql(f"SELECT floor(extract(epoch FROM "
+                                    f"(verification_deadline - clock_timestamp())) / 60)::bigint "
+                                    f"FROM messaging.messages WHERE id = '{stuck}'"))
+        assert 118 <= recovered_minutes <= 121, recovered_minutes
 
         submit_events = int(sql(f"SELECT count(*) FROM integration.outbox WHERE aggregate_id = '{delivered}' AND event_type = 'message.submit.requested'"))
         attempt_count = sql(f"SELECT count(*) FROM provider.attempts WHERE message_id = '{delivered}'")
