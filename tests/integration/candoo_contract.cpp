@@ -59,8 +59,12 @@ class CandooContract : public testing::Test {
         settings.max_messages_per_second = environment_or("JAZEBEH_TEST_CANDOO_MPS", 10000);
         settings.max_requests_per_second = environment_or("JAZEBEH_TEST_CANDOO_RPS", 10000);
         settings.max_in_flight_requests = 4;
-        settings.request_timeout_ms = 200;
-        settings.connect_timeout_ms = 500;
+        // The local mock needs short timeouts so its artificial 2s delay is
+        // observed as a timeout; real sandbox runs override both via the runner.
+        settings.request_timeout_ms =
+            environment_or("JAZEBEH_TEST_CANDOO_REQUEST_TIMEOUT_MS", 200);
+        settings.connect_timeout_ms =
+            environment_or("JAZEBEH_TEST_CANDOO_CONNECT_TIMEOUT_MS", 500);
         redis->host = "127.0.0.1";
         redis->port = 16379;
         redis->command_timeout_ms = 500;
