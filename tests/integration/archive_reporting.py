@@ -146,6 +146,16 @@ def main():
             f"'delivery_pending', 'message_id', '{old_time}'::timestamptz + "
             f"(value || ' seconds')::interval FROM generate_series(1, 1001) value")
 
+        # Terminal messages remain pollable after settlement, so a message accepted
+        # in the archived month is still referenced by attempts/status observations in
+        # the current month. Pruning the old month must not fail on those references.
+        sql(f"INSERT INTO provider.status_observations(message_id, message_accepted_at, observed_at, "
+            f"raw_status, raw_code, normalized_status, source) VALUES "
+            f"('{delivered}', '{old_time}', clock_timestamp(), 'DELIVERED', 1, 'delivered', 'message_id')")
+        sql(f"INSERT INTO provider.attempts(message_id, message_accepted_at, started_at, "
+            f"attempt_number, outcome, finished_at, http_status, provider_code) VALUES "
+            f"('{failed}', '{old_time}', clock_timestamp(), 2, 'accepted', clock_timestamp(), 200, 'ACCEPTED')")
+
         from_time = sql("SELECT integration.rfc3339((date_trunc('month', current_date) - interval '2 months')::timestamp)")
         to_time = sql("SELECT integration.rfc3339(clock_timestamp() + interval '1 day')")
 
