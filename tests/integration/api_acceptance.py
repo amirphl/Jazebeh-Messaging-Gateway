@@ -151,7 +151,44 @@ def main():
         first = request(port, "POST", "/v1/messages", message, api_key, idem, 202)[1]
         replay = request(port, "POST", "/v1/messages", message, api_key, idem, 202)[1]
         assert first == replay
+        equivalent = dict(message, recipient="989121234567",
+                          delivery_options={"retry_count": 0, "validity_period_seconds": 0})
+        assert request(port, "POST", "/v1/messages", equivalent, api_key, idem, 202)[1] == first
         message_id = first["message"]["message_id"]
+        request(port, "POST", "/v1/messages", message, api_key,
+                "different-idempotency-key", expected=409)
+        assert sql(f"SELECT count(*) FROM messaging.idempotency_requests WHERE tenant_id = '{tenant}' "
+                   "AND key = 'different-idempotency-key'") == "0"
+        concurrent_message = dict(message, client_message_id="api-concurrent-1")
+        concurrent_key = "api-concurrent-idem-1"
+        concurrent_responses = [None, None]
+        concurrent_errors = []
+
+        def concurrent_accept(index):
+            try:
+                concurrent_responses[index] = request(
+                    port, "POST", "/v1/messages", concurrent_message, api_key,
+                    concurrent_key, 202)[1]
+            except Exception as error:
+                concurrent_errors.append(error)
+
+        threads = [threading.Thread(target=concurrent_accept, args=(index,)) for index in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+        assert not concurrent_errors
+        assert concurrent_responses[0] == concurrent_responses[1]
+        concurrent_id = concurrent_responses[0]["message"]["message_id"]
+        assert sql(f"SELECT count(*) FROM messaging.messages WHERE id = '{concurrent_id}'") == "1"
+        assert sql(f"SELECT count(*) FROM finance.message_allocations WHERE message_id = '{concurrent_id}'") == "1"
+        assert sql(f"SELECT count(*) FROM integration.outbox WHERE aggregate_id = '{concurrent_id}'") == "1"
+        assert sql(f"SELECT count(*) FROM finance.journals WHERE tenant_id = '{tenant}' "
+                   f"AND operation = 'reservation' AND reference = '{concurrent_key}'") == "1"
+        assert sql(f"SELECT count(*) FROM audit.records WHERE tenant_id = '{tenant}' "
+                   "AND action = 'message.accept' AND details->>'request_hash' = "
+                   f"(SELECT request_hash FROM messaging.idempotency_requests WHERE tenant_id = '{tenant}' "
+                   f"AND key = '{concurrent_key}')") == "1"
         changed = dict(message, body="changed")
         request(port, "POST", "/v1/messages", changed, api_key, idem, expected=409)
         request(port, "POST", "/v1/messages", message, api_key, expected=400)
@@ -164,22 +201,22 @@ def main():
         report_to = sql("SELECT integration.rfc3339(clock_timestamp() + interval '1 day')")
         report_range = f"?from={report_from}&to={report_to}"
         report = request(port, "GET", "/v1/reports/messages" + report_range, key=api_key)[1]
-        assert [item["message_id"] for item in report["items"]] == [message_id]
+        assert {item["message_id"] for item in report["items"]} == {message_id, concurrent_id}
         summary = request(port, "GET", "/v1/reports/summary" + report_range + "&granularity=total", key=api_key)[1]
-        assert summary["buckets"][0]["total_messages"] == 1
+        assert summary["buckets"][0]["total_messages"] == 2
         sql("INSERT INTO archive.catalog(partition_name, range_start, range_end, target_uri, status) "
             "VALUES ('report-test', clock_timestamp() - interval '1 day', clock_timestamp() + interval '1 day', 'test', 'archived')")
         sql(f"INSERT INTO archive.messages(id, tenant_id, accepted_at, client_message_id, client_reference, sender_id, recipient, body, message_type, status, verification_state, financial_state, provider_id, provider_message_id, reserved_toman, charged_toman, refunded_toman, delivered_at, partition_name) "
             f"SELECT m.id, m.tenant_id, m.accepted_at, r.client_message_id, m.client_reference, m.sender_id, m.recipient, m.body, m.message_type, m.status, m.verification_state, m.financial_state, m.provider_id, m.provider_message_id, m.reserved_toman, m.charged_toman, m.refunded_toman, m.delivered_at, 'report-test' FROM messaging.messages m JOIN messaging.message_registry r ON r.id=m.id WHERE m.id='{message_id}'")
-        assert len(request(port, "GET", "/v1/reports/messages" + report_range, key=api_key)[1]["items"]) == 1
-        assert request(port, "GET", "/v1/reports/summary" + report_range + "&granularity=total", key=api_key)[1]["buckets"][0]["total_messages"] == 1
+        assert len(request(port, "GET", "/v1/reports/messages" + report_range, key=api_key)[1]["items"]) == 2
+        assert request(port, "GET", "/v1/reports/summary" + report_range + "&granularity=total", key=api_key)[1]["buckets"][0]["total_messages"] == 2
         sql("DELETE FROM archive.messages WHERE partition_name = 'report-test'")
         sql("DELETE FROM archive.catalog WHERE partition_name = 'report-test'")
         request(port, "GET", "/v1/inbound-messages", key=api_key)
         request(port, "GET", "/v1/inbound-messages?from=not-a-time", key=api_key, expected=400)
         request(port, "GET", "/v1/reports/summary?from=2020-01-01T00%3A00%3A00Z&to=2030-01-01T00%3A00%3A00Z&granularity=total", key=api_key, expected=400)
         balance = request(port, "GET", "/v1/account/balance", key=api_key)[1]
-        assert balance["available_amount_toman"] == 75 and balance["reserved_amount_toman"] == 25
+        assert balance["available_amount_toman"] == 50 and balance["reserved_amount_toman"] == 50
         assert "T" in balance["as_of"] and balance["as_of"].endswith("Z")
         unauthorized = request(port, "GET", "/v1/account/balance", key="invalid", expected=401)
         assert unauthorized[2]["Content-Type"].startswith("application/problem+json")
@@ -195,6 +232,22 @@ def main():
         accepted_batch = request(port, "POST", "/v1/messages/batch", batch, api_key,
                                  "api-batch-idem-001", 202)[1]
         assert accepted_batch["accepted_count"] == 2
+        batch_key = "api-batch-idem-001"
+        assert json.loads(sql(f"SELECT response::text FROM messaging.idempotency_requests "
+                              f"WHERE tenant_id = '{tenant}' AND key = '{batch_key}'")) == accepted_batch
+        assert sql(f"SELECT reserved_delta_toman FROM finance.journals WHERE tenant_id = '{tenant}' "
+                   f"AND operation = 'reservation' AND reference = '{batch_key}'") == "50"
+        assert sql(f"SELECT count(*) || '/' || sum(a.amount_toman) FROM finance.message_allocations a "
+                   f"JOIN finance.journals j ON j.id = a.reservation_journal_id "
+                   f"WHERE j.tenant_id = '{tenant}' AND j.reference = '{batch_key}'") == "2/50"
+        assert sql(f"SELECT count(*) FROM integration.outbox o JOIN finance.message_allocations a "
+                   f"ON o.aggregate_id = a.message_id JOIN finance.journals j "
+                   f"ON j.id = a.reservation_journal_id WHERE j.tenant_id = '{tenant}' "
+                   f"AND j.reference = '{batch_key}' AND o.event_type = 'message.submit.requested'") == "2"
+        assert sql(f"SELECT count(*) FROM audit.records WHERE tenant_id = '{tenant}' "
+                   "AND action = 'message.batch.accept' AND details->>'request_hash' = "
+                   f"(SELECT request_hash FROM messaging.idempotency_requests WHERE tenant_id = '{tenant}' "
+                   f"AND key = '{batch_key}')") == "1"
         request(port, "POST", "/v1/messages/batch", {"messages": [message] * 1001}, api_key,
                 "oversized-batch-idem", expected=422)
         assert sql(f"SELECT count(*) FROM messaging.idempotency_requests WHERE tenant_id = '{tenant}' "
@@ -207,8 +260,16 @@ def main():
                                        dict(message, client_message_id="atomic-invalid", sender_id="unassigned")]}
         request(port, "POST", "/v1/messages/batch", invalid_batch, api_key,
                 "invalid-batch-idem1", expected=403)
+        for rejected_key in ("underfunded-idem-01", "invalid-batch-idem1"):
+            assert sql(f"SELECT count(*) FROM messaging.idempotency_requests WHERE tenant_id = '{tenant}' "
+                       f"AND key = '{rejected_key}'") == "0"
+            assert sql(f"SELECT count(*) FROM finance.journals WHERE tenant_id = '{tenant}' "
+                       f"AND operation = 'reservation' AND reference = '{rejected_key}'") == "0"
+        assert sql(f"SELECT count(*) FROM messaging.message_registry WHERE tenant_id = '{tenant}' "
+                   "AND client_message_id IN ('underfunded-1', 'underfunded-2', "
+                   "'atomic-valid', 'atomic-invalid')") == "0"
         balance = request(port, "GET", "/v1/account/balance", key=api_key)[1]
-        assert balance["available_amount_toman"] == 25 and balance["reserved_amount_toman"] == 75
+        assert balance["available_amount_toman"] == 0 and balance["reserved_amount_toman"] == 100
         lookup = request(port, "POST", "/v1/messages/lookup", {"client_message_ids": ["api-single-1", "atomic-valid"]},
                          key=api_key)[1]
         assert len(lookup["items"]) == 1
@@ -243,16 +304,51 @@ def main():
                 api_key, "api-repriced-idem-001", expected=402)
         assert sql(f"SELECT count(*) FROM messaging.message_registry WHERE tenant_id = '{tenant}' AND client_message_id = 'api-repriced-1'") == "0"
 
-        process.kill()
-        process.wait(timeout=5)
-        processes.remove(process)
+        admin_json("wallet-top-up", {"tenant_id": tenant, "amount_toman": 100,
+                                     "external_reference": "lost-response-top-up", "confirm": True})
+        lost_message = dict(message, client_message_id="api-lost-response")
+        lost_key = "api-lost-response-idem"
+        encoded = json.dumps(lost_message).encode()
+        raw_request = (
+            f"POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+            f"Content-Type: application/json\r\nX-API-Key: {api_key}\r\n"
+            f"Idempotency-Key: {lost_key}\r\nContent-Length: {len(encoded)}\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode() + encoded
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as lost_socket:
+            lost_socket.sendall(raw_request)
+            deadline = time.time() + 15
+            while time.time() < deadline:
+                committed = sql(f"SELECT response IS NOT NULL FROM messaging.idempotency_requests "
+                                f"WHERE tenant_id = '{tenant}' AND key = '{lost_key}'")
+                if committed == "t":
+                    break
+                time.sleep(0.05)
+            else:
+                raise RuntimeError("acceptance did not commit its original response")
+            stored_response = json.loads(sql(
+                f"SELECT response::text FROM messaging.idempotency_requests "
+                f"WHERE tenant_id = '{tenant}' AND key = '{lost_key}'"))
+            process.kill()
+            process.wait(timeout=5)
+            processes.remove(process)
         process = start_api()
         after_crash = request(port, "POST", "/v1/messages", message, api_key, idem, 202)[1]
         assert after_crash == first
-        assert sql(f"SELECT count(*) FROM messaging.messages WHERE id = '{message_id}'") == "1"
-        assert sql(f"SELECT count(*) FROM integration.outbox WHERE aggregate_id = '{message_id}'") == "1"
-        assert sql(f"SELECT count(*) FROM finance.message_allocations WHERE message_id = '{message_id}'") == "1"
+        lost_replay = request(port, "POST", "/v1/messages", lost_message, api_key, lost_key, 202)[1]
+        assert lost_replay == stored_response
+        lost_id = stored_response["message"]["message_id"]
+        assert sql(f"SELECT count(*) FROM messaging.messages WHERE id = '{lost_id}'") == "1"
+        assert sql(f"SELECT count(*) FROM integration.outbox WHERE aggregate_id = '{lost_id}'") == "1"
+        assert sql(f"SELECT count(*) FROM finance.message_allocations WHERE message_id = '{lost_id}'") == "1"
+        assert sql(f"SELECT count(*) FROM finance.journals WHERE tenant_id = '{tenant}' "
+                   f"AND operation = 'reservation' AND reference = '{lost_key}'") == "1"
+        assert sql(f"SELECT count(*) FROM audit.records WHERE tenant_id = '{tenant}' "
+                   "AND action = 'message.accept' AND details->>'request_hash' = "
+                   f"(SELECT request_hash FROM messaging.idempotency_requests WHERE tenant_id = '{tenant}' "
+                   f"AND key = '{lost_key}')") == "1"
         assert sql("SELECT count(*) FROM provider.attempts") == "0"
+        balance = request(port, "GET", "/v1/account/balance", key=api_key)[1]
 
         lock = subprocess.Popen(["psql", "-qAt", "-h", "127.0.0.1", "-p", "15432", "-U", "jazebeh_app",
                                  "-d", database, "-v", "ON_ERROR_STOP=1"], stdin=subprocess.PIPE,
@@ -291,7 +387,7 @@ def main():
         assert sql(f"SELECT count(*) FROM messaging.message_registry WHERE tenant_id = '{tenant}' AND client_message_id = 'api-before-commit'") == "0"
         assert sql(f"SELECT count(*) FROM messaging.idempotency_requests WHERE tenant_id = '{tenant}' AND key = 'before-commit-idem'") == "0"
         assert sql(f"SELECT count(*) FROM finance.journals WHERE tenant_id = '{tenant}' AND operation = 'reservation' AND reference = 'before-commit-idem'") == "0"
-        assert sql("SELECT count(*) FROM integration.outbox") == "3"
+        assert sql("SELECT count(*) FROM integration.outbox") == "5"
         process = start_api()
 
         # Rotate one credential while a second credential for the tenant remains live.
@@ -396,7 +492,7 @@ def main():
         start_api(dict(api_env, JAZEBEH__DATABASE__DATABASE=database + "_absent"))
         snapshot = request(port, "GET", "/internal/runtime/sample", expected=503)[1]
         assert {item["name"]: item["status"] for item in snapshot["dependencies"]} == {
-            "postgresql": "fail", "redis": "pass", "kafka": "pass",
+            "postgresql": "fail", "redis": "pass", "kafka": "pass", "admission": "fail",
         }
         request(port, "GET", "/health/live")
         for running in list(processes):
