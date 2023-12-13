@@ -1,0 +1,37 @@
+# Inventory: single source for app-node IPs, HAProxy backends, data and
+# observability hosts, and approved administration/monitoring sources.
+#
+# Copy to inventory/production.yaml and fill in real values. Never commit the
+# real file if repository policy treats production IPs as sensitive.
+public_domain: api.jazebeh.ir
+data_bind_address: 10.0.0.4
+obs_bind_address: 10.0.0.5
+
+# Approved administration and monitoring source IPs for server-4/server-5.
+admin_hosts:
+  - 198.51.100.10
+monitoring_hosts:
+  - 198.51.100.20
+
+apps:
+  app-01:
+    egress_ip: 203.0.113.10
+    ssh: root@app-01
+    haproxy: true
+    active_slot: blue
+    blue:
+      api_port: 18080
+      workers_port: 18082
+    green:
+      api_port: 18081
+      workers_port: 18083
+
+data:
+  data-04:
+    egress_ip: 203.0.113.20
+    ssh: root@data-04
+
+observability:
+  obs-05:
+    egress_ip: 203.0.113.30
+    ssh: root@obs-05
