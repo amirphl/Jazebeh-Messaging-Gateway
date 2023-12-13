@@ -13,6 +13,7 @@ services:
       - --storage.tsdb.retention.size=20GB
     volumes:
       - ../observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../observability/rules.yml:/etc/prometheus/rules.yml:ro
       - prometheus-data:/prometheus
     ports:
       - "${OBS_BIND_ADDRESS:?required}:9090:9090"
@@ -52,6 +53,7 @@ services:
     ports:
       - "${OBS_BIND_ADDRESS:?required}:4317:4317"
       - "${OBS_BIND_ADDRESS:?required}:4318:4318"
+      - "${OBS_BIND_ADDRESS:?required}:8889:8889"
 
   node-exporter:
     <<: *restart
