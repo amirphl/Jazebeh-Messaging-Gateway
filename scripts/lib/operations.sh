@@ -21,7 +21,7 @@ operation_init() {
 }
 
 operation_finish() {
-    local result=$?
+    local result="${1:-$?}"
     local audit_dir="${JAZEBEH_AUDIT_DIR:-${TMPDIR:-/tmp}/jazebeh-audit}"
     mkdir -p "${audit_dir}"
     local operator="${SUDO_USER:-${USER:-unknown}}"
@@ -34,6 +34,9 @@ operation_finish() {
 }
 
 require_commands() {
+    # Dry-run only prints the commands that would execute, so the tools they
+    # invoke need not exist on the machine running the dry-run.
+    [[ "${OPERATION_DRY_RUN}" == true ]] && return 0
     local command_name
     for command_name in "$@"; do
         command -v "${command_name}" >/dev/null 2>&1 || {
@@ -54,6 +57,9 @@ run_operation() {
 }
 
 require_environment() {
+    # Dry-run prints commands without executing them; environment is only
+    # required for the real run.
+    [[ "${OPERATION_DRY_RUN}" == true ]] && return 0
     local name
     for name in "$@"; do
         if [[ -z "${!name:-}" ]]; then
