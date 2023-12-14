@@ -15,13 +15,15 @@ while (($#)); do
     shift
 done
 [[ -n "${inventory}" && -f "${inventory}" ]] || { echo "A readable inventory is required" >&2; exit 2; }
-operation_init "deploy-observability" "${dry[@]}"
+operation_init "deploy-observability" ${dry[@]+"${dry[@]}"}
 require_commands docker free git
 require_environment JAZEBEH_SECRETS_DIR OBS_BIND_ADDRESS
-memory_kb="$(awk '/MemTotal/{print $2}' /proc/meminfo)"
-if [[ "${with_sentry}" == true && ${memory_kb} -lt 16000000 ]]; then
-    echo "Sentry requires at least 16 GB RAM; 32 GB is preferred for the combined stack" >&2
-    exit 1
+if [[ "${with_sentry}" == true && "${OPERATION_DRY_RUN}" != true ]]; then
+    memory_kb="$(awk '/MemTotal/{print $2}' /proc/meminfo)"
+    if [[ ${memory_kb} -lt 16000000 ]]; then
+        echo "Sentry requires at least 16 GB RAM; 32 GB is preferred for the combined stack" >&2
+        exit 1
+    fi
 fi
 run_operation docker compose -f "${root}/deploy/compose/observability-production.yml" config --quiet
 run_operation docker compose -f "${root}/deploy/compose/observability-production.yml" up --detach
