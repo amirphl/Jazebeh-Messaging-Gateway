@@ -178,6 +178,22 @@ Verified the canonical OpenAPI 3.1 contract, exact implemented route/scope parit
 
 No throughput benchmark is relevant to this review. Phase 6 prerequisites remain durable idempotent acceptance, all-or-nothing batch reservation, transactional message/allocation/outbox persistence, and crash-window verification. Hosted execution of the OpenAPI CI job remains an external CI observation gate.
 
+## Phase 6 — Durable message acceptance review — 2026-12-17
+
+Verified provider-neutral message DTOs/states, recipient normalization, assigned-sender and tenant permission checks, message types and delivery options, UTF-8/character/byte constraints and segment calculation, single/batch acceptance, stable per-item client IDs, canonical request hashes, idempotent responses, aggregate wallet reservation, immutable pricing snapshots, per-message allocations, acceptance audit records, and transactional outbox events. `MessageService` has no provider dependency, so acceptance cannot make a provider HTTP call inside its database transaction.
+
+Expanded the real API/PostgreSQL suite to cover canonical equivalent retries with normalized recipients and explicit default delivery options, duplicate client IDs under a different idempotency key, two concurrent first-time requests with one key, exact persisted batch responses and financial/outbox/audit effects, and absence of all durable effects for invalid or underfunded batches. Replaced the prior post-success crash check with a committed-response-loss window: the client leaves the socket unread, the committed response is observed in PostgreSQL, the API is killed, and replay returns the exact stored response with one message/reservation/allocation/audit/outbox effect. The existing before-commit lock-window test continues to prove full rollback. No Phase 6 implementation mismatch was found, so no production code, migration, or public contract change was needed.
+
+| Verification | Result |
+|---|---|
+| Validation and pricing | Existing unit/API cases passed for Iranian recipient normalization, GSM-7/UCS-2 segmentation, invalid UTF-8/emoji/oversize bodies, supported message types and bounded provider delivery options, assigned senders, missing pricing, overflow, and immutable quote/version/breakdown snapshots. |
+| Idempotency and concurrency | Identical and canonically equivalent retries returned the original 202; changed payloads and duplicate client IDs returned 409; two concurrent first-time requests returned one identical stored response and created exactly one message, reservation, allocation, audit, and outbox event. |
+| Batch atomicity and durable records | Accepted batches persisted their exact response, 50-Toman aggregate reservation, two 25-Toman allocations, two submit events, and one audit record. Invalid and underfunded batches created no idempotency, registry, message, reservation, allocation, or outbox effects; the oversized batch was rejected before transaction creation and left no idempotency record. |
+| Crash windows | Killing the API while acceptance waited before the wallet write left no partial effects. Killing it after the committed response became visible, with the client response unread, preserved exactly one durable effect and replayed the original response. No provider attempt was created by acceptance. |
+| Full native `ctest --preset conan-release --output-on-failure` | All 47 tests passed in 231.94 seconds, including the expanded API acceptance suite and all worker, financial, reporting, archive, and Candoo regressions. |
+
+No throughput benchmark is relevant to this review. Phase 7 prerequisites remain explicit Kafka topic operation, delivery-callback outbox marking, transactional inbox deduplication, bounded leases/recovery, singleton activation, and duplicate/crash-window verification.
+
 ## Phases 5–6 — Customer API and durable acceptance review — 2026-12-15
 
 Follow-up fixes enforce per-IP limits before authentication, select the client address from the trusted end of a forwarded chain, reject out-of-range delivery-option integers, and allow supported SMS whitespace. Report queries now qualify joined columns, handle absent timestamps, enforce the configured range, and avoid counting archived copies that are still present in hot storage. PostgreSQL interval multipliers in the reporting and worker paths are explicitly typed so configured delays are preserved. Provider rate-limiter failures before HTTP submission are retryable. Contract compatibility checks now cover added required request fields and response schema changes, but remain a partial compatibility checker rather than a complete OpenAPI diff.
@@ -199,6 +215,19 @@ No migration was added in these phases. V007 from Phase 4 remains part of fresh/
 | Compose contract/runtime smoke | All seven roles healthy; raw served YAML is byte-identical to the canonical file; `/docs` loads that file; trace smoke passed. |
 
 No throughput benchmark is relevant to these phases. Phase 7 prerequisites are explicit Kafka topic operation, delivery-callback outbox marking, transactional inbox deduplication, bounded leases/recovery, singleton activation, and duplicate/crash-window verification. Hosted execution of the new OpenAPI CI job remains an external gate until a remote is configured.
+
+## Phase 7 — Kafka, outbox/inbox and worker runtime consistency review — 2026-12-17
+
+Reverified explicit topic provisioning, disabled automatic creation, 12-partition message-ID-keyed events, validated idempotent `acks=all` production, short-leased `FOR UPDATE SKIP LOCKED` outbox claims with per-key/event-type predecessor checks, delivery-callback completion, database marking, inbox uniqueness, database-first transitions, and post-commit offset handling. Reviewed bounded single-thread worker iterations, stale-lease recovery, ambiguous submitting-message recovery, operator-visible dead letters with Kafka coordinates, unpublished/queued age metrics, and PostgreSQL singleton leases for scheduled refund/inbound work. Event payloads remain limited to IDs and small tracing/timestamp metadata. No implementation mismatch was found, so no production code, migration, test, or public contract change was needed in this review.
+
+| Verification | Result |
+|---|---|
+| Live Kafka topic inspection | `jazebeh.message.submit`, `jazebeh.message.status.changed`, and `jazebeh.integration.dead-letter` each reported 12 partitions and one replica. Development Compose disables automatic topic creation; the provisioning script and CI create all three explicitly. |
+| Focused `worker.lifecycle` against real PostgreSQL/Kafka/Redis and mock Candoo | Passed in 162.51 seconds. Covered failed-inbox retry before later offsets, Kafka outage without loss or attempt-capped dead lettering, delayed recovery, duplicate publication/inbox deduplication without another provider attempt, malformed-event dead letters with coordinates, expired leases, two refund workers with one active owner, backlog metrics, and safe event payloads. |
+| Crash/replay semantics | Code review confirmed business commit precedes offset commit. Republishing an acknowledged submit event exercised the post-ack/pre-mark replay equivalent; inbox uniqueness prevented another provider attempt or financial effect. Failed database processing sought back to the failing offset and blocked later events until recovery. |
+| Full native `ctest --preset conan-release --output-on-failure` | All 47 tests passed in 226.72 seconds, including the complete worker lifecycle and all API, migration, finance, reporting, archive, and Candoo regressions. |
+
+No throughput benchmark was run; partition count remains 12 pending measured capacity testing. Phase 8 prerequisites remain sandbox-verified Candoo request shapes, contractual global message/request limits, bounded batching, safe retry/circuit behavior, and ambiguous-submission reconciliation.
 
 ## Phase 7 — Kafka, outbox/inbox and worker runtime review — 2026-12-15
 
@@ -244,6 +273,20 @@ Final consistency review: connection and deadline failures known to occur before
 
 No migration or production limit was added. The production gate remains closed: real sending requires actual Candoo credentials and verified contractual messages/second and requests/second values. Sandbox execution remains an external verification gate. Phase 9 prerequisites are active/archive status behavior, observation persistence, verification windows, settlement/refund corrections, and tenant-isolated inbound paging.
 
+## Phase 8 — Candoo SMS submission adapter re-verification — 2026-12-17
+
+Re-reviewed the capability-based submission/status/inbound ports, secret-file credentials and redacted diagnostics, the `/api/v3.0.1/send` request shape, Jazebeh-to-Candoo message-type and delivery-option mapping, database-sequence customer IDs, the 100-item batch ceiling, customer-ID response correlation, transport/provider/handset outcome separation, the Redis rolling one-second message/request windows, the bounded in-flight permit and reusable-handle pool, batch flushing on the configured cadence, exponential full jitter, circuit state, and ambiguous timeout/loss reconciliation. No implementation mismatch was found, so no production code, migration, test, or public contract change was needed in this re-verification.
+
+The local Conan cache contained a stale `libcurl` binary that had been compiled against a Homebrew OpenSSL 4.1.0 header set while linking Conan's OpenSSL 3.6.5, producing unresolved `ASN1_STRING_get_length` symbols. Rebuilding the Conan `libcurl` package against the pinned OpenSSL 3.6.5 headers restored a clean native build; this was an environment repair outside the repository and changed no source.
+
+| Verification | Result |
+|---|---|
+| Direct mock provider contract (`candoo.contract`, `mock.candoo`) | Passed: reversed-response customer-ID correlation, 100-item acceptance, mixed accepted/rejected/missing outcomes, 401/insufficient-credit/429/404/500 distinction, unexpected/duplicate IDs and malformed/missing/unparseable/timeout/lost responses returned ambiguous outcomes, oversized status integers rejected. |
+| Pre-transmission and concurrency behavior | Connection refusal and expired deadlines remained retryable; duplicate customer IDs and out-of-range delivery options rejected before HTTP; eight concurrent submissions completed through at most four in-flight independent handles. |
+| Full native `ctest --preset conan-release --output-on-failure` | All 47 tests passed in 215.15 seconds, including the complete worker lifecycle (one provider attempt after timeout/loss with status reconciliation and no blind resubmission), API acceptance, migrations, finance, reporting, and archive regressions. |
+
+No throughput benchmark was run; the production gate remains closed pending real Candoo credentials and verified contractual message/request limits. Authenticated sandbox execution remains an external verification gate.
+
 ## Phase 9 — Delivery status, inbound SMS and finance lifecycle — 2026-12-15
 
 Implemented active status lookup by Candoo `customerId` and `messageId`, with `messageId` preferred once known and `customerId` retained for ambiguous submissions. Corrected archived customer lookup to `/api/v3.0.1/get-status-archive-customer-id/YYYY-MM-DD`; provider-message archive lookup uses `/api/v3.0.1/get-status-archive/YYYY-MM-DD`. The former incorrect customer path returned 404 in an unauthenticated live route probe, while the corrected path resolved to the status handler. Authenticated sandbox verification with known archived IDs remains an external gate because no Candoo credentials or archived identifiers were supplied.
@@ -273,6 +316,21 @@ Follow-up: the sandbox runner now accepts `--archive-date`, `--archive-customer-
 
 No throughput benchmark was run. Phase 10 prerequisites are measured keyset/report query plans, hot/archive response parity, verified archive export before pruning, and retention approval. Authenticated Candoo archived-status behavior remains an external verification gate.
 
+## Phase 9 — Delivery status, inbound SMS and finance lifecycle re-verification — 2026-12-18
+
+Re-reviewed active status lookup by `customerId` and `messageId` (preferring `messageId` once known), archived lookup with the documented `get-status-archive-customer-id/YYYY-MM-DD` and `get-status-archive/YYYY-MM-DD` paths, provider-local archive-date selection after 48 hours, per-observation persistence with raw status/code and provider timestamp parsing, contradictory status/code rejection, configurable verification windows (15–120 minutes, default 60), independent polling interval, reserved-until-reconciled unknown submissions, durable `message.status.changed` events only for actual normalized-state changes, exactly-once settlement/refund/release through the `post_journal` allocation guard and the `journals_one_message_finalization` index, stable first-terminal timestamps, late-status-correction handling that appends an observation and moves finance to review without rewriting journals, tenant-grouped bounded refund claims under the singleton lease, daily wallet/ledger/message reconciliation, and tenant-isolated inbound persistence, cursor paging, and filters. No implementation mismatch was found, so no production code, migration, test, or public contract change was needed in this re-verification.
+
+| Verification | Result |
+|---|---|
+| Full native `ctest --preset conan-release --output-on-failure` | All 47 tests passed in 235.56 seconds. |
+| Focused `worker.lifecycle` (real PostgreSQL/Redis/Kafka and mock Candoo) | Passed in 225.81 seconds: replayed delivered/failed observations produced exactly one settlement and one refund; a delivered-to-failed correction preserved the original settlement journal and produced finance review with no refund/release; `NOT FOUND`/unresolved submissions stayed reserved and expired ambiguous submissions entered reserved manual review; only definitive pre-acceptance rejection released immediately; the first terminal timestamp was stable across later polls; inbound records persisted with provider IDs, the owning tenant completed two cursor pages with service/originator filters, another tenant received an empty page, and malformed filters returned 400; daily reconciliation recorded a healthy run with zero discrepancies. |
+| API acceptance and archive regressions | `api.acceptance` and `archive.reporting` passed, including the hot/archive response-parity and verified-export checks exercised after the Phase 9 changes. |
+| Load-induced flakiness | During re-verification the host reached a load average of ~59, which caused three timing-sensitive tests (`worker.lifecycle`, `api.acceptance`, `archive.reporting`) to fail transiently. Each passed when re-run individually and again in a clean full-suite run at normal load, confirming timing flakiness rather than a regression. |
+
+No throughput benchmark was run. Authenticated Candoo archived-status behavior remains an external verification gate.
+
+Follow-up: two worker-recovery inconsistencies were fixed. `recover_once` now clears stale leases for the terminal statuses `failed`, `blacklisted`, and `provider_rejected` in addition to the pre-terminal statuses it already handled, so a status worker that dies while holding a terminal message leaves no stale `lease_owner`. `recover_once` also now assigns a recovered `submitting` message its verification deadline from the configured `candoo.verification_minutes` instead of a hardcoded one hour; `HousekeepingService` receives `config.candoo.verification_minutes` for that purpose. `worker.lifecycle` now overrides the verification window to 120 minutes and adds two regression cases: a stale lease on a terminal message is recovered, and a worker that died mid-submission recovers into `submission_unknown` with a deadline matching the configured 120-minute window. No migration or public contract change was needed.
+
 ## Phase 10 — Reporting and archive — 2026-12-15
 
 Reporting now uses keyset pagination over tenant/date/UUID, all approved filters, daily/weekly/monthly/custom-range summaries, and immutable settlement/refund journals for charge/refund amounts. Fixed optional `client_reference` and `body` serialization so values are JSON strings with the same hot/archive schema. Bodies remain null unless `include_body=true`. Only fully verified archive catalog entries are readable; current hot rows remain visible throughout export and verification. The daily worker refreshes daily/monthly rollups from ledger-linked amounts, and `reporting-refresh` remains available as an audited admin operation.
@@ -296,3 +354,84 @@ Added migration `V011__reporting_archive_lifecycle.sql`: archive job leases, per
 | OpenAPI validation/workflow | Valid contract; compatibility detection and exact-spec Swagger publication passed. |
 
 No production-scale benchmark was run. Phase 11 prerequisites are operational scheduling/runbooks, remote archive-mount backup and restore drills, deployment-time migration compatibility checks, and capacity testing on production-shaped partitions.
+
+## Phase 10 — Reporting and archive re-verification — 2026-12-18
+
+Re-reviewed keyset pagination over tenant/date/UUID, all report filters, day/week/month/total summaries, ledger-linked charge/refund amounts, default body omission with explicit `include_body`, hot/archive response parity, the `IMessageArchive` abstraction and archive catalog, bounded 1,000-row repeatable-read export, checksums and per-table counts, load/verify with representative queries, verified-only readability, resumable/idempotent jobs, and verified-and-approved pruning. Found and fixed one blocking defect: `provider.attempts` and `provider.status_observations` are partitioned by their own timestamps and can reference a message accepted in an earlier month (terminal messages remain pollable after settlement, and submission/verification can straddle a month boundary). Their foreign keys referenced `messaging.messages(id, accepted_at)`, so dropping an archived month's message partition raised `violates foreign key constraint` and rolled back pruning. Added `V012__archive_pruning_fk.sql`, which retargets both foreign keys to the permanent `messaging.message_registry(id)` that is retained after pruning.
+
+`archive.reporting` now also inserts a current-month status observation and a current-month provider attempt that reference messages accepted in the archived month, proving pruning succeeds despite cross-month references; previously this failed with a foreign-key violation.
+
+| Verification | Result |
+|---|---|
+| Empirical reproduction | Dropping a message partition with a later-month status observation referencing it raised `violates foreign key constraint "status_observations_message_id_message_accepted_at_fkey"` before the fix; after retargeting the foreign keys the drop succeeded and the later-month observation remained valid. |
+| `archive.reporting` | Passed, including the new cross-month observation/attempt coverage: 1,007-row export/load, injected failure recovery, idempotent replay, checksum rejection, dry-run/approval, and safe pruning with cross-month references present. |
+| Full native `ctest --preset conan-release --output-on-failure` | All 47 tests passed, including fresh/upgrade migrations with `V012`, the complete Phase 9 worker lifecycle, and all API, finance, reporting, archive, and Candoo regressions. |
+
+No production-scale benchmark was run. Phase 11 prerequisites remain operational scheduling/runbooks, remote archive-mount backup and restore drills, deployment-time migration compatibility checks, and capacity testing on production-shaped partitions.
+
+## Phase 11 — Production infrastructure and operations — 2026-12-18
+
+Reviewed the production deployment surface against the Phase 11 spec: host bootstrap, data/observability Compose projects, TLS/SASL/ACL configuration, persistent volumes and resource limits, firewall allowlisting, backup and WAL archiving, blue-green app slots, HAProxy routing, singleton leases, and the required operational scripts. Implemented the missing pieces.
+
+Added the missing operational scripts and their shared helpers: `scripts/register-app-node.sh`, `drain-app-node.sh`, `remove-app-node.sh`, `blue-green-deploy.sh`, `rollback.sh`, and `restore-test.sh`, plus `scripts/lib/inventory.py` (PyYAML reader/writer for `inventory/production.yaml`), `scripts/lib/haproxy.sh` (renders `deploy/haproxy.cfg` from the inventory), and `scripts/lib/remote.sh` (local/ssh execution with dry-run). Added `inventory/production.example.yaml`. `require_commands`/`require_environment` in `scripts/lib/operations.sh` now skip validation during `--dry-run` so dry-runs work from any machine.
+
+Fixed the observability project: `compose/observability-production.yml` referenced configuration that did not exist. Added `deploy/observability/prometheus.yml`, `alertmanager.yml`, `loki.yml`, `tempo.yml`, `rules.yml`, and `deploy/otel-collector-production.yaml`, and exposed the collector Prometheus exporter on port 8889. `deploy-observability.sh` now only inspects `/proc/meminfo` for the real run.
+
+The production PostgreSQL image includes pgBackRest, and its archive command pushes WAL directly to the mounted repository. `backup.sh` initializes the stanza and runs backups. `restore-test.sh` replays WAL in an isolated PostgreSQL container and fails on integrity violations. Added PostgreSQL and Redis Prometheus exporters.
+
+Fixed the data-server firewall and slot binding: `deploy-data-server.sh` now opens the PostgreSQL/Kafka/Redis ports only to registered app egress IPs and approved admin/monitoring hosts, and the exporter ports only to the observability host. `compose/app-production.yml` API slots bind to `${APP_BIND_ADDRESS}` instead of `127.0.0.1` so a non-colocated HAProxy can reach them.
+
+| Verification | Result |
+|---|---|
+| Script syntax | `bash -n` passed for every `scripts/**/*.sh`; `python3 -m py_compile` passed for `scripts/lib/inventory.py`. |
+| Dry-run execution | `register-app-node`, `drain-app-node`, `remove-app-node`, `blue-green-deploy`, `rollback`, `restore-test`, `backup`, `deploy-data-server`, `deploy-observability`, and `health-check` all completed under `--dry-run` against the example inventory, including the single-node drain guard and HAProxy-host removal guard. |
+| Compose validation | `docker compose config --quiet` passed for `app-production.yml`, `data-production.yml`, and `observability-production.yml`. |
+| Full native `ctest --preset conan-release --output-on-failure` | All 47 tests passed (unchanged production code; no regression). |
+
+Phase 11 remains an external operational gate: the scripts and Compose projects target Ubuntu 24.04 hosts with real credentials, certificates, DNS and firewall state, so live deployment, backup/restore drills, and blue-green switchover must be exercised on the production-shaped hosts. Kafka metrics still require a JMX exporter sidecar, which is documented as not yet included.
+
+## Phase 12 — Performance, fault tolerance and production certification — 2026-12-18
+
+Reviewed the Phase 12 test plan and fault-injection list against the repository. The fault-injection scenarios are already covered by the integration suites (API crash windows before/after commit, worker crash before/after transmission, lost Candoo response, Kafka outage and restart, Redis outage, duplicate/reordered events, expired leases, interrupted archive and checksum mismatch, and isolated backup restore), and the OTel metrics covered requests, jobs, dependency checks and DB duration. Two code-level gaps remained: admission backpressure was configured but never enforced, and API latency was recorded only as a counter attribute, not a histogram.
+
+The periodic admission check closes new message acceptance when pending count, pending age, or outbox backlog reaches its configured limit. An unavailable check also closes new acceptance. The API resolves existing idempotency keys before applying the gate. Readiness reports admission status without removing otherwise healthy API backends from HAProxy. Disk and pool wait thresholds remain operational concerns.
+
+Added an API request latency histogram (`jazebeh.http.duration`) for p50/p95/p99, and a load harness `tests/load/load_test.py` with `tests/load/README.md` documenting the progressive 1k/5k/10k/16.7k messages-per-second plan, many-tenant vs hot-wallet testing, batch/body-size variations, provider-egress testing, concurrent status/report/archive/refund load, peak and soak windows, and the metrics to correlate.
+
+Added `tests/integration/admission.py` (registered as `admission` in CTest), which runs an API with `max_pending_messages=2` and verifies the first two messages are accepted, readiness stays available while admission closes and allows an idempotent replay, and the third message and a batch are rejected with `503 admission_closed` before any durable effect.
+
+| Verification | Result |
+|---|---|
+| `admission` integration test | Covers admission closure, readiness, idempotent replay, and rejection without durable writes. |
+| `api.acceptance` dependency snapshot | Checks that both PostgreSQL and admission report failure when the database is unavailable. |
+| `process.roles` and unit tests | Covers health reporting when dependencies are unavailable. |
+| Load harness | `python3 -m py_compile tests/load/load_test.py` passed; `--help` renders the documented options. |
+| Full native `ctest --preset conan-release --output-on-failure` | All 48 tests passed in 272.86 seconds, including the new `admission` test and all prior phases. |
+
+Phase 12 certification remains an external gate: the 1,000,000 messages/minute target, provider-egress limits, PostgreSQL restart and disk-near-full fault injections, blue-green switchover during worker activity, and the soak runs require production-shaped hardware, the Candoo sandbox, and real credentials.
+
+## Phase 13 — Production launch — 2026-12-18
+
+Reviewed the controlled-release steps against the repository. All required capabilities already exist: the Candoo sandbox runner (`tests/contract/candoo_contract.py --sandbox`, including `--verify-batch-100` and the archived-lookup options), the admin CLI (tenant/sender/key/pricing/wallet commands), blue-green deploy and rollback scripts, backpressure admission, the report/ledger customer API, and the OTel and `integration.worker_metrics` monitoring signals. The missing deliverable was the launch runbook itself.
+
+Added `docs/production-launch.md`, a command-level runbook covering all twelve steps: sandbox contract tests, entering the contractual Candoo message/request limits, status/archive limit confirmation, pricing-rule application with business-owner verification, test tenant/sender/key creation, manual credit, a small SMS canary, acceptance/delivery/verification/settlement/refund verification, report and ledger checks, a gated canary before raising the admission limit, the monitoring table (outbox/queue age, provider limits, ambiguous submissions, reconciliation, disk, latency, backpressure), and rollback plus an incident-contact template. The runbook ends with the all-or-nothing launch-gate checklist and repeats the rule that high-volume traffic stays disabled until every gate passes.
+
+Follow-up: the sandbox contract test hardcoded a 200 ms request timeout and 500 ms connect timeout tuned for the local mock, which are too short for a real HTTPS round-trip and would make the Phase 13 sandbox gate flaky. They are now read from `JAZEBEH_TEST_CANDOO_REQUEST_TIMEOUT_MS` and `JAZEBEH_TEST_CANDOO_CONNECT_TIMEOUT_MS` (defaulting to the mock values), and `tests/contract/candoo_contract.py` sets 10 s and 5 s for `--sandbox` runs. The sandbox-mode test filter was exercised against the local mock with the overrides and passed.
+
+No production code or migration change was required. Live execution of the canary remains an external gate requiring the Candoo sandbox credentials, contractual limits, and the deployed production stack.
+
+## Phase 14 — Post-v1 extensions — 2026-12-19
+
+Phase 14 is an explicit post-v1 roadmap: each of its twelve items must be implemented as a separate, independently reviewed change after the core SMS gateway is stable. None of the twelve features (additional providers, routing/failover policies, customer webhooks, WebSocket subscriptions, inbound webhooks, messenger/media adapters, mixed channels, suppression/opt-out, HA migration) is implemented, and that is the intended state — building them now would contradict the sequencing in `implementation-order.md`.
+
+Verified that every seam the roadmap depends on is already present and correct:
+
+- Capability-based provider ports (`ISmsSubmissionProvider`, `IDeliveryStatusProvider`, `IInboundProvider`, `IProviderBalance`) in `src/ports/provider.hpp`, consumed only through interfaces by `SubmissionService`, `StatusService`, and `HousekeepingService`, so a second provider is a drop-in adapter (items 1–2).
+- Provider-neutral `provider_id` on messages, per-provider pricing rules, and the `provider-bind` admin command, the substrate for routing policies and failover (items 3–4).
+- Durable `message.status.changed` outbox events published to the 12-partition `jazebeh.message.status.changed` Kafka topic, exactly the stream future webhook/WebSocket consumers subscribe to without touching message-state logic (items 5–6).
+- Inbound polling with provider IDs and tenant isolation, and the OpenAPI contract documents that inbound webhook ingestion is not part of v1 (item 7).
+- Channel-neutral capability validation and suppression/opt-out rules are deliberately absent, as their business/legal/provider inputs have not been decided (items 10–11), and HA migration is deployment/infrastructure-only (item 12).
+
+No production code, migration, or contract change was made or required. No half-implemented Phase 14 feature was found: the only `webhook` references are the Kafka delivery callback and the OpenAPI "not part of v1" note. Build and the 38 unit tests pass; the prior 48-test full-suite result remains current.
+
+Phase 14 items remain deferred future work to be scheduled individually once production launch (Phase 13) completes.
