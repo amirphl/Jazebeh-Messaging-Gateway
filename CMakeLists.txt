@@ -201,4 +201,8 @@ if(BUILD_TESTING)
         NAME mock.candoo
         COMMAND ${Python3_EXECUTABLE} -m unittest discover -s ${CMAKE_CURRENT_SOURCE_DIR}/deploy/mock-candoo
     )
+    add_test(
+        NAME single_host.workflow
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/contract/single_host_workflow.py
+    )
 endif()
