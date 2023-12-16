@@ -8,11 +8,11 @@ while (($#)); do
     case "$1" in
         --role) [[ $# -ge 2 ]] || exit 2; role="$2"; shift ;;
         --dry-run) dry=(--dry-run) ;;
-        *) echo "Usage: $0 --role app|data|observability [--dry-run]" >&2; exit 2 ;;
+        *) echo "Usage: $0 --role app|data|observability|single [--dry-run]" >&2; exit 2 ;;
     esac
     shift
 done
-[[ "${role}" =~ ^(app|data|observability)$ ]] || { echo "A valid --role is required" >&2; exit 2; }
+[[ "${role}" =~ ^(app|data|observability|single)$ ]] || { echo "A valid --role is required" >&2; exit 2; }
 operation_init "bootstrap-${role}" "${dry[@]}"
 require_commands apt-get docker ufw timedatectl
 if [[ ! -r /etc/os-release ]]; then echo "Cannot identify host OS" >&2; exit 1; fi
@@ -32,6 +32,10 @@ run_operation ufw allow OpenSSH
 if [[ "${role}" == app ]]; then
     run_operation ufw allow 80/tcp
     run_operation ufw allow 443/tcp
+fi
+if [[ "${role}" == single ]]; then
+    # One host serves the gateway behind HAProxy HTTPS on the configurable port.
+    run_operation ufw allow "${JAZEBEH_PUBLIC_PORT:-8443}"/tcp
 fi
 run_operation ufw --force enable
 run_operation systemctl enable --now docker
