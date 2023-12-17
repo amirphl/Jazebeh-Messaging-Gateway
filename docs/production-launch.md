@@ -12,6 +12,16 @@ jazebeh-gateway --role admin --command COMMAND --operator "$OPERATOR" \
     --reason "production launch" --input INPUT.json --config /etc/jazebeh/app.toml
 ```
 
+## Before the canary
+
+- [ ] Implement and validate the unified production Compose file. Follow the
+      [maintenance-window deployment and restore procedure](../deploy/README.md).
+      Verify role readiness and image version internally and probe TLS at
+      `https://api.jazebeh.ir:8443`.
+- [ ] Record the Phase 12 sustained ingress rate, backlog threshold and drain
+      time. Restrict live sends to the funded test tenant and approved recipients
+      until the canary passes.
+
 ## 1. Complete the Candoo sandbox contract tests
 
 Run the sandbox runner against the real sandbox with a sandbox key:
@@ -104,7 +114,7 @@ jazebeh-gateway --role admin --command wallet-top-up --operator "$OPERATOR" \
 ## 7. Send a small number of test SMS
 
 ```bash
-curl -sS -X POST https://api.jazebeh.ir/v1/messages \
+curl -sS -X POST https://api.jazebeh.ir:8443/v1/messages \
     -H "Content-Type: application/json" -H "X-API-Key: $TEST_KEY" \
     -H "Idempotency-Key: launch-canary-001" \
     -d '{"client_message_id":"launch-canary-001","sender_id":"SENDER-ID",
@@ -124,22 +134,20 @@ curl -sS -X POST https://api.jazebeh.ir/v1/messages \
 
 ```bash
 curl -sS -H "X-API-Key: $TEST_KEY" \
-  'https://api.jazebeh.ir/v1/reports/messages?from=...&to=...'
-curl -sS -H "X-API-Key: $TEST_KEY" 'https://api.jazebeh.ir/v1/reports/summary?...&granularity=total'
-curl -sS -H "X-API-Key: $TEST_KEY" 'https://api.jazebeh.ir/v1/account/ledger'
+  'https://api.jazebeh.ir:8443/v1/reports/messages?from=...&to=...'
+curl -sS -H "X-API-Key: $TEST_KEY" 'https://api.jazebeh.ir:8443/v1/reports/summary?...&granularity=total'
+curl -sS -H "X-API-Key: $TEST_KEY" 'https://api.jazebeh.ir:8443/v1/account/ledger'
 ```
 
 - [ ] Charge/refund amounts in reports match the ledger and the wallet balance.
 
-## 10. Run a production canary, then raise the ingress limit
+## 10. Evaluate the canary and open customer traffic
 
-- [ ] Deploy the launch image with
-      `scripts/blue-green-deploy.sh --image IMAGE --node app-01 --inventory inventory/production.yaml`.
-- [ ] Start with a conservative `admission.max_pending_messages` and run canary
-      traffic through `tests/load/load_test.py`.
-- [ ] Observe the metrics in step 11, then raise the admission limit only after
-      the canary passes with headroom. Do not claim 1M/minute unless the Phase 12
-      hardware test passed.
+- [ ] Confirm the small, manually initiated sends in steps 7–9 passed the
+      delivery, settlement, refund and reporting checks.
+- [ ] Open customer traffic in increments within the certified rate. Check
+      queue age, provider outcomes, ledger reconciliation and disk headroom
+      between increments. Pause intake on failed checks.
 
 ## 11. Monitor
 
@@ -156,8 +164,11 @@ curl -sS -H "X-API-Key: $TEST_KEY" 'https://api.jazebeh.ir/v1/account/ledger'
 
 ## 12. Rollback and incident contacts
 
-- [ ] Rollback is `scripts/rollback.sh --node app-01 --inventory inventory/production.yaml`;
-      it switches traffic back without touching the database.
+- [ ] Record the successful rollback rehearsal before opening customer traffic.
+      If a release check fails or an incident requires rollback, pause ingress,
+      drain workers and follow the [single-host rollback and
+      recovery procedure](../deploy/README.md). Verify image/schema compatibility,
+      reconcile ambiguous submissions and check readiness before reopening.
 - [ ] Fill in the incident contact table and keep it current:
 
 | Role | Name | Phone | Signal/Email |
