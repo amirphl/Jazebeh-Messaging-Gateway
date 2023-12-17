@@ -435,3 +435,53 @@ Verified that every seam the roadmap depends on is already present and correct:
 No production code, migration, or contract change was made or required. No half-implemented Phase 14 feature was found: the only `webhook` references are the Kafka delivery callback and the OpenAPI "not part of v1" note. Build and the 38 unit tests pass; the prior 48-test full-suite result remains current.
 
 Phase 14 items remain deferred future work to be scheduled individually once production launch (Phase 13) completes.
+
+## Phases 11–17 — Revised production target — 2026-12-21
+
+The [roadmap](implementation-order.md) now targets one host and one production
+Compose file. The December 18 deployment and test records above apply to the
+earlier split-host layout. Phase 14 retains the product extensions. Phases 15–17
+cover multi-server deployment and replication, fault tolerance and high availability,
+and scalability respectively.
+
+### Phase 11 — Unified single-host production file — 2026-12-21
+
+Implemented the single-host production surface: `deploy/compose/production.yml`
+(HAProxy on TCP 8443, one instance per gateway role, PostgreSQL with pgBackRest,
+one KRaft SASL_SSL broker, Redis TLS/ACLs, PostgreSQL/Redis/node exporters and
+lean Prometheus/Alertmanager/Grafana/OTel monitoring without Loki, Tempo or
+Sentry). Supporting files: `deploy/haproxy-single.cfg` (8443 TLS termination and
+`option forwardfor` with a pinned proxy address trusted by the API),
+`deploy/otel-collector-single.yaml`, `deploy/observability/prometheus-single.yml`
+(exporter scrape jobs), `deploy/postgres-init/01-create-application-role.sh`
+(creates the `jazebeh_app` role with a SCRAM password from the mounted secret and
+grants `CONNECT, CREATE` on the database), and `deploy/compose/production.env.example`.
+
+Added the operational scripts: `scripts/check-host-resources.sh` (RAM/cores/SSD
+against the 12 GB / 36 cores / 100 GB budget, with `--json` and `--warn-only`),
+`scripts/preflight-deployment.sh` (resources, free HTTPS port, required secrets,
+Compose and pinned HAProxy validation, plus `--verify-tls` chain/expiry/readiness
+checks on 8443), and `scripts/single-host-release.sh` (pause ingress, drain roles,
+record pending/ambiguous submissions, pull the pinned image, build the pgBackRest
+PostgreSQL image, apply the migration once, start and verify each role, and
+smoke-test the TLS edge; `--rollback` restores a previous image). `backup.sh` and
+`restore-test.sh` now target `production.yml`; `health-check.sh --compose` checks
+the seven roles and, with `--data-only`, PostgreSQL/Redis through the Compose
+network; `bootstrap-host.sh --role single` opens the HTTPS port. Updated
+`config/app.example.toml` (`public_base_url` to `https://api.jazebeh.ir:8443`),
+`deploy/README.md` and `scripts/README.md`.
+
+| Verification | Result |
+|---|---|
+| `bash -n` for every changed/new script and `sh -n` for the PostgreSQL init script | Passed. |
+| `docker compose -f deploy/compose/production.yml config --quiet` with the required environment | Passed; the rendered network pins HAProxy at `172.28.0.2`, which the API trusts for forwarded headers. |
+| PyYAML parse of `otel-collector-single.yaml`, `prometheus-single.yml`, `rules.yml` and `alertmanager.yml` | Passed. |
+| `check-host-resources.sh --json` and `--warn-only` | Measured the local host; correctly failed below the 36-core budget and continued with `--warn-only`. |
+| `preflight-deployment.sh --dry-run`, `single-host-release.sh --image IMG --dry-run`, `backup.sh --dry-run`, `restore-test.sh --dry-run`, `health-check.sh --compose --dry-run` | All completed with audit records and the documented command sequence. |
+| PostgreSQL init script end-to-end in `postgres:16.4-alpine3.20` | Created `jazebeh_app`, set a SCRAM password containing a single quote, granted `CONNECT, CREATE`, and the role created a schema. |
+
+Remaining external gates: exercising the unified file on the Ubuntu 24.04 host
+(port 8443 preflight against `ss -ltn`, real certificate issuance/renewal,
+HAProxy reload and TLS chain/expiry on 8443), the maintenance-window rollout and
+rollback, the isolated restore drill with real backups/WAL, resource measurement
+during the Phase 12 soak, and the live canary.
