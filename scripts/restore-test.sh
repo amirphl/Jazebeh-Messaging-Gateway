@@ -14,7 +14,7 @@ operation_init "restore-test" ${dry[@]+"${dry[@]}"}
 require_commands docker
 require_environment JAZEBEH_BACKUP_DIR
 
-compose=(docker compose -f "${root}/deploy/compose/data-production.yml")
+compose=(docker compose -f "${root}/deploy/compose/production.yml")
 if [[ "${OPERATION_DRY_RUN}" == true ]]; then
     echo "DRY-RUN: restore into an isolated PostgreSQL container and verify its data"
     exit 0

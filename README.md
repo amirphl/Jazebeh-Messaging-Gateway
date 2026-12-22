@@ -4,6 +4,8 @@ Jazebeh is a C++23 multi-tenant messaging gateway. The approved v1 architecture 
 
 **Current status:** Phases 1–10 have local implementation records. The gateway includes runtime/health foundations, migrations, tenant identity and admin operations, financial core, scoped customer APIs, distributed rate limiting, durable acceptance, provider submission, delivery-status reconciliation, settlement/refunds, tenant-isolated inbound SMS, hot/archived reporting, and verified archive pruning. Authenticated Candoo sandbox verification and production launch gates remain separate.
 
+The production target is one Ubuntu server with 12 GB available RAM, 36 CPU cores and 100 GB available SSD. The unified [Phase 11 Compose file](deploy/compose/production.yml) serves the gateway at `https://api.jazebeh.ir:8443`. Single-host capacity certification and live launch gates remain external. See the [deployment guide](deploy/README.md) and [launch runbook](docs/production-launch.md).
+
 ## Documents
 
 - [Implementation order](docs/implementation-order.md)

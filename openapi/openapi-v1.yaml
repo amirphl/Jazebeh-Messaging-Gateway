@@ -16,7 +16,7 @@ info:
   license:
     name: Proprietary
 servers:
-  - url: https://api.jazebeh.ir/v1
+  - url: https://api.jazebeh.ir:8443/v1
     description: Production (hostname is configurable)
 tags:
   - name: Messages

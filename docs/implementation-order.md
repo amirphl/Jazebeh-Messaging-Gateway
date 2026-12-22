@@ -5,7 +5,7 @@
 **Status:** Approved implementation sequence\
 **Target stack:** C++23 · Linux containers · Ubuntu 24.04 server hosts ·
 Docker Compose · PostgreSQL · Kafka · Redis\
-**Public API:** `https://api.jazebeh.ir/v1`\
+**Public API:** `https://api.jazebeh.ir:8443/v1`\
 **Environments:** Local development and production only; no staging
 environment in v1.
 
@@ -53,12 +53,10 @@ used for distributed rate limiting and short-lived caching only.
 -   Daily, weekly, monthly and custom-range reports.
 -   Toman wallet, configurable pricing function, manual top-ups,
     reservations, settlements and nightly refunds.
--   PostgreSQL/Kafka/Redis single instances on server 4, with off-server
-    backups and WAL archiving.
--   Self-hosted observability on server 5, subject to the required RAM
-    upgrade.
--   Local Docker-based development, CI/CD, deployment scripts and
-    per-application-host blue-green deployment.
+-   One Ubuntu 24.04 host with one production Compose configuration for ingress,
+    gateway roles, PostgreSQL, Kafka, Redis, backup tooling and lean monitoring.
+-   Local Docker-based development, CI/CD and maintenance-window releases.
+-   Off-host backups, WAL archiving and tested manual recovery.
 
 ### Explicitly deferred, but extension points must exist
 
@@ -113,8 +111,8 @@ These rules apply in every phase:
     preferred provider for the tenant/channel.
 13. **No secrets in source control, logs, traces, metrics, command-line
     arguments or example configuration.**
-14. **No destructive schema migration during a blue-green overlap.** Use
-    expand/contract migrations.
+14. **Preserve image rollback compatibility.** Use expand/contract migrations
+    and verify the prior image against the resulting schema.
 15. **No archive pruning until the archive copy has been verified and is
     queryable.**
 16. **No production claim of 1,000,000 messages/minute until the
@@ -193,27 +191,20 @@ These rules apply in every phase:
                                          router and safe  
                                          pruning          
 
-                     11 Production       Server 4/5,      Production release
-                        infrastructure   HAProxy, TLS,    
-                        and operations   firewall,        
-                                         backups,         
-                                         blue-green and   
-                                         scripts          
+                     11 Single-host      Compose, TLS,    Capacity testing
+                        operations       restore drill
 
-                     12 Performance and  Load, soak,      Enabling full
-                        resilience       crash, restore   production traffic
-                        certification    and rollback     
-                                         proof            
+                     12 Capacity and     Measured limits  Production canary
+                        recovery         and recovery
 
                      13 Production       Sandbox, pricing General availability
                         launch           and canary gates
 
-                     14 Post-v1          Additional       Separate future
-                        extensions       providers,       releases
-                                         webhooks,        
-                                         WebSockets and   
-                                         messenger        
-                                         channels         
+                     14 Post-v1 features Product extensions after launch
+                     15 Multi-server     Placement and replication
+                     16 Availability     Failover and host-loss drills
+                     17 Scalability      Horizontal scaling and certification
+
   ---------------------------------------------------------------------------
 
 Observability must be introduced in Phase 1 and expanded in Phase 11; it
@@ -759,122 +750,33 @@ these values.
 
 ------------------------------------------------------------------------
 
-## 16. Phase 11 --- Production infrastructure and operations
+## 16. Phase 11 --- Single-server production operations
 
-Build production deployment only after the local end-to-end system is
-stable.
+Target one Ubuntu 24.04 server with 12 GB available RAM, 36 CPU cores and
+100 GB available SSD. Define one production Compose file for HAProxy, one
+instance per gateway role, PostgreSQL, a single KRaft broker, Redis,
+pgBackRest and lean monitoring. The implementation is in
+[`deploy/compose/production.yml`](../deploy/compose/production.yml);
+host resource, TLS, capacity and live launch verification remain external gates.
+A host outage stops the entire gateway until manual recovery.
 
-### Server 4 --- PostgreSQL, Kafka and Redis
+Before certification, verify that only the configurable HTTPS port (default
+8443) is published, monitoring stays within its budget, and the gateway
+survives a maintenance-window release and image rollback. Test off-host backup
+and WAL replay into an isolated database. Record the recoverable point and
+elapsed recovery time. The [deployment guide](../deploy/README.md) specifies
+the resource budget, certificate renewal and release procedure.
 
-1.  Bootstrap Ubuntu 24.04 and Docker Engine/Compose.
-2.  Deploy one PostgreSQL, one Kafka broker (KRaft) and one Redis
-    instance.
-3.  Use persistent volumes, explicit resource limits and restart
-    policies.
-4.  Enable TLS for remote connections; use PostgreSQL SCRAM/TLS, Kafka
-    SASL/TLS with ACLs and Redis TLS/ACLs.
-5.  Bind service ports only to the required interfaces.
-6.  Restrict source IPs to registered application servers and explicitly
-    approved administration/monitoring hosts.
-7.  Because WireGuard is unavailable and private connectivity is not
-    guaranteed, use static public egress IPs, firewall allowlists and
-    TLS/mTLS where supported. Prefer private ArvanCloud networking if it
-    becomes available.
-8.  Keep database, Kafka and Redis credentials separate and rotateable.
-9.  Configure off-server PostgreSQL backups and continuous WAL
-    archiving.
-10. Configure backup freshness alerts, disk alerts and a tested restore
-    procedure.
-11. Keep the single-server/non-HA limitation visible in operations
-    documentation.
+## 17. Phase 12 --- Single-server capacity and recovery certification
 
-### Server 5 --- Observability and Sentry
-
-1.  Deploy Prometheus, Alertmanager, Grafana and OpenTelemetry
-    Collector.
-2.  Add host/container metrics and structured log collection.
-3.  Add Loki/Tempo if resource budget allows; keep telemetry retention
-    bounded.
-4.  Deploy self-hosted Sentry in an isolated Compose project.
-5.  Upgrade RAM: current 8 GB is below the documented self-hosted Sentry
-    minimum. Plan at least 16 GB RAM plus swap; 32 GB is the preferred
-    target for the combined stack.
-6.  Do not let observability storage consume the database server's
-    resources.
-
-### Application server and edge
-
-1.  Deploy HAProxy with TLS termination and Parspack DNS configuration.
-2.  Initially run one app node; design registration/removal for later
-    three-node deployment.
-3.  Each app node has blue and green application slots with fixed
-    backend ports.
-4.  Deploy the inactive slot, run health/smoke checks, switch HAProxy
-    traffic, retain the previous slot for rollback.
-5.  Drain app nodes before removal and revoke their data-plane access.
-6.  Use backward-compatible expand/contract DB migrations.
-7.  Use PostgreSQL leases/advisory locks for singleton jobs so both blue
-    and green slots cannot run duplicate refund/scheduler jobs.
-
-### Required scripts
-
-Implement and test scripts for:
-
--   host bootstrap;
--   local development up/down/reset;
--   migration and migration-status;
--   data-server deployment;
--   observability deployment;
--   app-node registration/drain/removal;
--   blue-green deployment and rollback;
--   backup and restore test;
--   health check;
--   archive export/verify/prune;
--   admin CLI operations.
-
-All scripts must use strict shell mode, validate arguments, avoid
-secrets in command-line arguments, return non-zero on failure and
-support dry-run for destructive actions.
-
-### Acceptance criteria
-
--   A new application server can be registered through one documented
-    procedure.
--   The server 4 firewall permits only registered application egress IPs
-    and approved operations hosts.
--   Data services are not exposed to the public internet without
-    TLS/authentication and IP restrictions.
--   Backups and WAL archiving are active and restore-tested.
--   Blue-green deploy and rollback are tested.
--   A failed health check prevents traffic switch.
--   Database migrations remain compatible with both app slots during
-    deployment.
-
-------------------------------------------------------------------------
-
-## 17. Phase 12 --- Performance, fault tolerance and production certification
-
-The gateway ingress target is 1,000,000 messages/minute, approximately
-16,667 messages/second, for periods measured in minutes. This is
-separate from the Candoo egress limit.
-
-### Test progressively
-
-1.  Establish baseline throughput and latency for the complete
-    acceptance transaction.
-2.  Test increasing ingress rates, for example 1k, 5k, 10k and 16.7k
-    messages/second.
-3.  Test both many tenants and one hot tenant with a shared wallet.
-4.  Test realistic batch sizes and body sizes.
-5.  Test provider egress at the configured Candoo limit, not at ingress
-    peak.
-6.  Test status polling, reporting, archive and refunds concurrently
-    with message acceptance.
-7.  Run peak tests for the expected several-minute window, then soak
-    tests.
-8.  Measure API p50/p95/p99, accepted messages/s, DB transaction
-    latency, connection-pool wait, outbox age, Kafka lag, Redis latency,
-    queue age, provider TPS and disk/WAL growth.
+Start at low ingress and increase it in measured steps. Exercise realistic
+batch sizes, many tenants and a hot wallet alongside status polling,
+reporting, refunds and archiving. Keep Candoo egress within both contractual
+limits. Measure API latency, accepted messages/s, DB and pool latency,
+Redis latency, outbox age, Kafka lag, backlog drain time, memory pressure
+and SSD/WAL growth. Soak at the proposed rate with operating headroom.
+Record the sustainable admission limit and matching backlog thresholds
+using the [load-test procedure](../tests/load/README.md).
 
 ### Fault injection
 
@@ -889,7 +791,7 @@ Test at minimum:
 -   disk near full;
 -   duplicate/reordered Kafka events;
 -   expired worker leases;
--   blue-green switch during worker activity;
+-   interrupted release and manual recovery during worker activity;
 -   archive interrupted and checksum mismatch;
 -   backup restore to an isolated instance.
 
@@ -902,15 +804,16 @@ Test at minimum:
 -   Backpressure rejects safely before the database/disk is exhausted.
 -   Provider limits are never exceeded.
 -   Backup restore and operational recovery meet the agreed RPO/RTO.
--   1M/min is enabled only if the actual deployed hardware passes the
-    test with headroom. Otherwise publish a lower tested admission limit
-    and plan capacity upgrades.
+-   Publish the highest passing rate with headroom, the backlog threshold and
+    the observed recovery time. The one-million-messages/minute target moves
+    to Phase 17.
 
 ------------------------------------------------------------------------
 
 ## 18. Phase 13 --- Production launch
 
-Use a controlled release, not a big-bang launch.
+Follow the [launch runbook](production-launch.md) on the single instance at
+`https://api.jazebeh.ir:8443`. Record the Phase 12 limits before opening ingress.
 
 1.  Complete Candoo sandbox contract tests.
 2.  Confirm contractual Candoo message/s and request/s limits and enter
@@ -958,13 +861,33 @@ core SMS gateway is stable:
     semantics and capability validation are designed.
 11. Add customer suppression/opt-out enforcement after business, legal
     and provider rules are decided.
-12. Migrate PostgreSQL, Kafka and Redis to HA clusters or managed
-    services. This should primarily change deployment/configuration and
-    infrastructure adapters, not business logic.
+
+Phases 15–17 own the deferred infrastructure work.
+
+## 20. Phase 15 --- Multi-server deployment and replication
+
+Separate application, data and monitoring workloads across hosts. Secure
+inter-host traffic, provision replicas for PostgreSQL, Kafka and Redis, and
+document replica recovery. Rehearse migration and rollback and record lag
+and recovered data at a known write position before accepting this phase.
+
+## 21. Phase 16 --- Fault tolerance and high availability
+
+Place redundant ingress, application instances and data services in independent
+failure domains. Implement failover and fencing for writers and singleton jobs.
+Remove a host under traffic and measure interruption and data loss against agreed
+recovery objectives. Reconcile accepted messages, provider attempts and the ledger.
+
+## 22. Phase 17 --- Scalability
+
+Scale API and worker instances horizontally. Use measured bottlenecks to tune
+partitions, database capacity and admission control. Publish peak and soak rates,
+latency, drain time and headroom. Certify the one-million-messages/minute ingress
+target only after the full workload sustains it and drains within the agreed window.
 
 ------------------------------------------------------------------------
 
-## 20. First 10 pull requests
+## 23. First 10 pull requests
 
 Use this as the immediate coding sequence. Each PR should be small
 enough to review and should leave `main` buildable.
@@ -1011,7 +934,7 @@ Do not combine all ten PRs into one large change.
 
 ------------------------------------------------------------------------
 
-## 21. Definition of done for every phase and pull request
+## 24. Definition of done for every phase and pull request
 
 A phase is complete only when:
 
@@ -1036,7 +959,7 @@ For every phase, update a short implementation record in
 added, tests run, benchmark results where relevant, known limitations
 and the next phase's prerequisites.
 
-## 22. Instructions for the coding agent
+## 25. Instructions for the coding agent
 
 When implementing this project with an AI coding agent:
 

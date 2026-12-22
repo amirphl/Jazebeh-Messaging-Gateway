@@ -11,7 +11,13 @@ Scripts are part of the production deliverable, not ad-hoc shell snippets. Every
 - be safe to run twice (idempotent) or explicitly reject a repeated operation;
 - fail non-zero and roll back partial configuration if validation fails.
 
-## Required scripts
+## Existing script inventory
+
+The descriptions below cover the earlier split-host implementation. Its inventory,
+firewall, node registration and blue-green release commands target that topology.
+For the planned single-server release, use the [Phase 11 procedure](../deploy/README.md).
+Bootstrap, migration, backup, isolated restore and health scripts need verification
+against the unified project before operators can rely on them.
 
 | Script | Required behavior |
 |---|---|
@@ -27,6 +33,22 @@ Scripts are part of the production deliverable, not ad-hoc shell snippets. Every
 | `backup.sh` | Run pgBackRest backup, verify repository/WAL freshness, alert on failure and print non-secret status. |
 | `restore-test.sh` | Restore to isolated temporary database, run table/partition/ledger/message integrity checks and clean up only after success. |
 | `health-check.sh` | Verify app endpoints, DB/Kafka/Redis TLS connectivity, provider sandbox (optional), telemetry ingestion and backup freshness. |
+
+## Single-server scripts
+
+The unified `deploy/compose/production.yml` replaces the split-host layout for
+Phase 11. These scripts operate on that file and the one-host topology:
+
+| Script | Required behavior |
+|---|---|
+| `check-host-resources.sh` | Measure host RAM, CPU cores and SSD free space against the 12 GB / 36 cores / 100 GB budget. `--json` for automation, `--warn-only` to continue below budget. |
+| `preflight-deployment.sh` | Pre-deploy: resources, free HTTPS port, required secrets, Compose and pinned HAProxy configuration. `--verify-tls URL` checks the served certificate chain/expiry and probes `/health/ready` on 8443. |
+| `single-host-release.sh` | Maintenance-window release: preflight, backup freshness, pause ingress, drain roles, record pending/ambiguous submissions, apply the migration once, start the pinned release, verify each role and smoke-test the TLS edge. `--rollback IMAGE` restores a previous image. |
+
+`backup.sh`, `restore-test.sh` and `health-check.sh --compose` target the unified
+project. `health-check.sh --compose` verifies the seven roles and (with
+`--data-only`) PostgreSQL/Redis through the Compose network without published
+ports.
 
 ## Local development shortcuts
 

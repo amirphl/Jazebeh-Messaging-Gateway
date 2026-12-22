@@ -1,77 +1,46 @@
-# Deployment layout and commands
+# Single-server production deployment
 
-This folder is the deployment source of truth. No Kubernetes is used.
+Phase 11 targets one Ubuntu 24.04 server with 12 GB available RAM, 36 CPU cores and 100 GB available SSD. The unified production Compose file is [`compose/production.yml`](compose/production.yml). It must pass the acceptance checks below on the production-shaped host before live traffic.
 
-## Compose projects
+## Services and access
 
-- `compose/development.yml`: implemented local app roles + PostgreSQL + Kafka in KRaft mode + Redis + deterministic Candoo mock + OpenTelemetry Collector.
+Use one production Compose file for HAProxy, the API, outbox relay, submit, status, inbound sync and refund workers, the admin role, PostgreSQL, one KRaft Kafka broker, Redis, pgBackRest, OpenTelemetry Collector, Prometheus, Alertmanager, Grafana and exporters. Run one instance per role. Pin images, mount secrets as files, persist data in volumes and resolve dependencies by Compose service name. Retain PostgreSQL SCRAM/TLS, Kafka SASL/TLS and ACLs, and Redis TLS/ACLs. Provision the three gateway topics before workers start.
 
-Production Compose projects (Phase 11):
+Publish only HAProxy HTTPS on configurable TCP 8443. Check host listeners with `ss -ltn` before deployment, confirm the port is free, and allow it through the firewall. Do not publish the former split-host 80/443 endpoints on this topology. Use `https://api.jazebeh.ir:8443` for client traffic and keep data, health, dashboard and scrape ports internal. Use a DNS-01 challenge for certificate issuance and renewal. Mount the renewed certificate and key, validate the HAProxy configuration, reload, and check the served chain and expiry on 8443.
 
-- `compose/app-production.yml`: stateless API/worker blue-green slots for an application host.
-- `compose/data-production.yml`: PostgreSQL + Kafka + Redis on server 4, plus pgBackRest for backups and WAL archiving and PostgreSQL/Redis Prometheus exporters.
-- `compose/observability-production.yml`: Prometheus, Grafana, Alertmanager, OpenTelemetry Collector, node-exporter, Loki and Tempo on server 5. Sentry is deployed separately through `deploy-observability.sh --with-sentry`.
+## Provisional resource budget
 
-Supporting configuration lives under `deploy/observability/` (Prometheus, Alertmanager, Loki, Tempo), `deploy/otel-collector-production.yaml`, `deploy/haproxy.cfg` (rendered from the inventory) and `deploy/pgbackrest.conf`.
+These are planning allowances for the available capacity. Measure actual usage at startup, during the Phase 12 soak and during backup before setting production limits.
 
-All images must be pinned by version and preferably digest. No production `latest` tags.
+| RAM allowance | GB | Local SSD allowance | GB |
+|---|---:|---|---:|
+| PostgreSQL and backup process | 3 | PostgreSQL data and WAL | 40 |
+| Kafka and Redis combined | 2 | Kafka segments and Redis persistence | 15 |
+| Gateway roles and HAProxy | 2 | Images, container layers and rollback image | 12 |
+| Monitoring and exporters | 2 | Metrics and rotated local logs | 8 |
+| Host, cache and maintenance headroom | 3 | Free space for growth and maintenance | 25 |
+| **Total** | **12** | **Total** | **100** |
 
-Production hosts run Ubuntu 24.04. Prefer a supported Alpine base for gateway runtime images and an official Alpine variant for each dependency that supports it. Build the gateway in a separate stage with a compatible musl toolchain and copy the executable and required runtime libraries into the final image. For services that require glibc or ship only a vendor-supported base, use their supported minimal image.
+Share the 36 cores across the stack and measure CPU contention under concurrent work. Bound Kafka and Prometheus retention, rotate container logs and alert before consuming the free-space reserve. Keep the backup repository and verified archive export off-host. Defer Loki, Tempo and self-hosted Sentry until a later resource review.
 
-## Host roles
+## Maintenance-window release and recovery
 
-- `app-01` initially; later `app-02` and `app-03`.
-- `data-04`: PostgreSQL, Kafka, Redis.
-- `obs-05`: observability and Sentry.
+1. Retain the previous pinned image and configuration. Verify backup freshness, WAL archival and migration compatibility. Confirm enough disk for the new image and migration.
+2. Pause customer ingress, let in-flight requests finish, stop workers claiming jobs and drain or release leases. Record pending and ambiguous provider submissions.
+3. Apply the migration once, verify schema status and start the pinned release. Check internal liveness, readiness and version for each running role. Smoke-test through the TLS edge with customer ingress restricted. Reopen gradually after the checks pass.
+4. If checks fail, keep ingress paused. Restore the previous image and configuration only if compatible with the current schema. Otherwise keep writers stopped and recover to a verified database from off-host backup and WAL. Reconcile writes and provider activity after the recovery point, including wallet and ledger entries, before resuming.
 
-Use `inventory/production.yaml` (copy from `inventory/production.example.yaml`) as the single source for app-node IPs, HAProxy backend ports, data/observability hosts, and approved administration/monitoring sources. Never commit secrets or production IPs if repository policy treats them as sensitive. The inventory is read by `scripts/lib/inventory.py`.
+A host failure takes the whole gateway offline. Schedule pgBackRest backups and continuous WAL archiving, alert on freshness, and verify archive files independently. Rehearse restoring onto isolated storage without live provider access. Record the latest recovered transaction time, potential loss window and elapsed time to resume service. Agree on acceptable recovery objectives before launch.
 
-## Operator commands
+## Existing repository assets
 
-```bash
-# Prepare a new Ubuntu 24.04 host
-sudo ./scripts/bootstrap-host.sh --role app --dry-run
-sudo ./scripts/bootstrap-host.sh --role app
+`compose/production.yml` is the single-host target with HAProxy on 8443, one
+instance per gateway role, PostgreSQL with pgBackRest, one KRaft broker, Redis,
+exporters and lean monitoring. Its supporting files are `haproxy-single.cfg`,
+`otel-collector-single.yaml`, `observability/prometheus-single.yml` and the
+`postgres-init/` role bootstrap. `scripts/preflight-deployment.sh`,
+`scripts/check-host-resources.sh` and `scripts/single-host-release.sh` operate
+on it, and `backup.sh`, `restore-test.sh` and `health-check.sh --compose` verify
+against it.
 
-# Configure data and observability hosts
-sudo ./scripts/deploy-data-server.sh --inventory inventory/production.yaml
-sudo ./scripts/deploy-observability.sh --inventory inventory/production.yaml
-
-# Add/remove application nodes
-./scripts/register-app-node.sh app-02 --inventory inventory/production.yaml --dry-run
-./scripts/register-app-node.sh app-02 --inventory inventory/production.yaml
-./scripts/drain-app-node.sh app-02 --inventory inventory/production.yaml
-./scripts/remove-app-node.sh app-02 --inventory inventory/production.yaml
-
-# Release and rollback
-./scripts/blue-green-deploy.sh --image ghcr.io/ORG/jazebeh-gateway:COMMIT_SHA \
-    --node app-01 --inventory inventory/production.yaml
-./scripts/rollback.sh --node app-01 --inventory inventory/production.yaml
-
-# Schema, backup and recovery
-./scripts/db-migrate.sh --target latest
-./scripts/backup.sh --type full  # First backup, then schedule differential backups.
-./scripts/restore-test.sh
-```
-
-The commands above define the required script interface; scripts must be implemented and tested before production use. They must be idempotent, use strict shell mode, support dry-run for changes, never accept secrets as command-line arguments and validate HAProxy/firewall configuration before reload.
-
-The scripts read the inventory through `scripts/lib/inventory.py` (PyYAML, pinned in `requirements-dev.txt`) and manage HAProxy through `scripts/lib/haproxy.sh` plus the rendered `deploy/haproxy.cfg`. PostgreSQL archives each WAL segment directly to the pgBackRest repository. Run the initial full backup promptly after bringing up PostgreSQL. WAL files accumulate until the stanza and repository are ready. Mount durable storage at `JAZEBEH_BACKUP_DIR` and run the restore drill to verify WAL replay and database integrity. Data exporters are scraped by Prometheus on server 5; Kafka metrics require a JMX exporter sidecar and are not yet included.
-
-## TLS and network
-
-- Public DNS `api.jazebeh.ir` is managed through Parspack and points to HAProxy.
-- Public ingress: TCP 443 only (plus port 80 only for redirect/ACME as configured).
-- Data ports are not public. Server 4 firewall allows only registered app-node static IPs and approved monitoring/admin sources.
-- Use TLS for PostgreSQL, Kafka SASL_SSL and Redis TLS/ACL even if private IP connectivity later becomes available.
-- Server 5 allows OTLP/Sentry ingestion and Prometheus scrape from registered app nodes/data exporters only.
-
-## Blue-green slots
-
-Each app host runs `blue` and `green` slots on fixed local ports. HAProxy routes only to healthy active slots. Deploy the inactive slot, check `/health/live`, `/health/ready` and `/version`, run smoke tests, switch traffic, drain the previous slot and keep it available for rollback. DB migrations must be expand/contract and backward compatible with both app versions.
-
-## Initial non-HA limitations
-
-- Server 4 is one failure domain. Off-server pgBackRest backups/WAL archive are mandatory; non-zero RPO is accepted.
-- HAProxy is initially one instance and may be colocated with app-01. It is a single point of failure until moved to a dedicated/managed load balancer or deployed redundantly.
-- Server 5 at 4 CPU/8 GB RAM is below Sentry's official minimum. Upgrade before self-hosted Sentry production use.
+`compose/development.yml` runs the local development environment. The existing `compose/app-production.yml`, `compose/data-production.yml` and `compose/observability-production.yml` implement the earlier split-host design with blue-green application slots. The inventory, HAProxy template and topology-specific scripts also target that layout. Their historical validation does not establish single-host readiness. See the [script inventory](../scripts/README.md) and [phase roadmap](../docs/implementation-order.md).

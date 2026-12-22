@@ -21,7 +21,7 @@ esac
 require_commands docker test
 require_environment JAZEBEH_BACKUP_DIR
 run_operation test -d "${JAZEBEH_BACKUP_DIR:-}"
-compose=(docker compose -f "${root}/deploy/compose/data-production.yml")
+compose=(docker compose -f "${root}/deploy/compose/production.yml")
 pgbackrest=("${compose[@]}" exec -T --user postgres postgres pgbackrest --stanza=jazebeh)
 run_operation "${compose[@]}" exec -T --user root postgres \
     install -d -m 0750 -o postgres -g postgres /var/lib/pgbackrest/repo
